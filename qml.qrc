@@ -6,5 +6,8 @@
         <file>qml/DetailPane.qml</file>
         <file>qml/SlimScrollBar.qml</file>
         <file>qml/Spinner.qml</file>
+        <file>qml/ImageViewer.qml</file>
+        <file>qml/SettingsDialog.qml</file>
+        <file>qml/UpdatesDialog.qml</file>
     </qresource>
 </RCC>
