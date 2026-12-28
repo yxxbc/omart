@@ -1,0 +1,33 @@
+# Maintainer: yxxbc
+pkgname=omarchy-plugin-store-git
+_pkgname=omarchy-plugin-store
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Qt/QML store for Omarchy plugins: community catalog + signed plugin registry"
+arch=('any')
+url="https://github.com/yxxbc/omarchy-plugin-store"
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-imageformats' 'libsodium')
+makedepends=('git' 'qt6-base' 'qt6-declarative')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+source=("git+https://github.com/yxxbc/omarchy-plugin-store.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$_pkgname"
+  qmake6 omarchy-plugin-store.pro
+  make
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 omarchy-plugin-store "$pkgdir/usr/bin/omarchy-plugin-store"
+  install -Dm644 packaging/omarchy-plugin-store.desktop "$pkgdir/usr/share/applications/omarchy-plugin-store.desktop"
+  install -Dm644 packaging/omarchy-plugin-store.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omarchy-plugin-store.svg"
+}

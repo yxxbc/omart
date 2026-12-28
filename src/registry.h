@@ -1,0 +1,123 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QJsonObject>
+#include <QSet>
+#include <QStringList>
+#include <QTimer>
+#include <QVector>
+
+class Http;
+
+// Browsable model over the registry's read-only Browse API
+// (plugins.omarchy.org/plugins.json — "so a native client can show everything
+// the website shows without scraping HTML"). Search, sort, category and tag are
+// answered server-side; the model pages through results.
+class RegistryModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(int total READ total NOTIFY countChanged)
+    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool more READ more NOTIFY moreChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(QString baseUrl READ baseUrl NOTIFY baseChanged)
+    Q_PROPERTY(bool resolved READ resolved NOTIFY baseChanged)
+    Q_PROPERTY(QVariantList categories READ categories NOTIFY taxonomyChanged)
+    Q_PROPERTY(QVariantList stats READ stats NOTIFY taxonomyChanged)
+    Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY filtersChanged)
+    Q_PROPERTY(QString category READ category WRITE setCategory NOTIFY filtersChanged)
+    Q_PROPERTY(QString tag READ tag WRITE setTag NOTIFY filtersChanged)
+    Q_PROPERTY(QString sort READ sortKey WRITE setSort NOTIFY filtersChanged)
+
+public:
+    enum Roles {
+        IdRole = Qt::UserRole + 1,
+        SlugRole,
+        NameRole,
+        SummaryRole,
+        AuthorRole,
+        VersionRole,
+        CategoryRole,
+        KindRole,
+        TagsRole,
+        StarsRole,
+        DownloadsRole,
+        RatingRole,
+        InstallableRole,
+        InstalledRole,
+        ThumbRole,
+        DetailRole,
+        VerificationRole,
+        InitialsRole,
+        PageUrlRole,
+        RepoRole,
+        InstallCommandRole,
+        InstallNoteRole,
+    };
+
+    explicit RegistryModel(Http *http, QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    int count() const { return m_items.size(); }
+    int total() const { return m_total; }
+    bool loading() const { return m_loading; }
+    bool more() const { return m_more; }
+    QString error() const { return m_error; }
+    QString baseUrl() const { return m_base; }
+    bool resolved() const { return m_resolved; }
+    QVariantList categories() const { return m_categories; }
+    QVariantList stats() const { return m_stats; }
+    QString search() const { return m_search; }
+    QString category() const { return m_category; }
+    QString tag() const { return m_tag; }
+    QString sortKey() const { return m_sort; }
+
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE void loadMore();
+    Q_INVOKABLE QVariantMap get(int row) const;
+    Q_INVOKABLE void requestDetail(const QString &publisher, const QString &name);
+
+    void setInstalled(const QSet<QString> &ids);
+    void setSearch(const QString &v);
+    void setCategory(const QString &v);
+    void setTag(const QString &v);
+    void setSort(const QString &v);
+
+signals:
+    void countChanged();
+    void loadingChanged();
+    void moreChanged();
+    void errorChanged();
+    void baseChanged();
+    void taxonomyChanged();
+    void filtersChanged();
+    void detailReady(const QVariantMap &detail);
+    void detailFailed(const QString &slug, const QString &error);
+
+private:
+    void probe();
+    void resolveBase(const QString &base);
+    void loadPage(int page);
+    void onGot(const QString &tag, const QByteArray &body);
+    void onFailed(const QString &tag, const QString &error);
+
+    Http *m_http = nullptr;
+    QString m_base;
+    bool m_resolved = false;
+    bool m_pendingLoad = false;
+    QVector<QJsonObject> m_items;
+    QSet<QString> m_installed;
+    QVariantList m_categories, m_stats;
+    QString m_search, m_category, m_tag, m_sort = QStringLiteral("downloads");
+    QString m_error;
+    int m_total = 0;
+    int m_nextPage = 1;
+    bool m_more = false;
+    bool m_loading = false;
+    QTimer m_debounce;
+    bool m_reloadQueued = false;
+    int m_gen = 0;
+};

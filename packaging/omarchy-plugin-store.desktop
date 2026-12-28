@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy Plugin Store
+Name[zh_CN]=Omarchy 插件商店
+Comment=Native store for Omarchy plugins
+Comment[zh_CN]=Omarchy 插件市场的原生商店
+Exec=omarchy-plugin-store
+Icon=omarchy-plugin-store
+Terminal=false
+Categories=System;Settings;
+Keywords=omarchy;plugin;store;marketplace;
