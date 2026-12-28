@@ -10,6 +10,8 @@
 
 namespace {
 
+const int kDetailCacheMax = 32;
+
 QString prettyKind(const QString &slug)
 {
     QString s = slug;
@@ -97,11 +99,14 @@ RegistryModel::RegistryModel(Http *http, QObject *parent)
             reload();
         }
     });
-    probe();
+    // 探测推迟到第一次 reload()：用户不打开注册表页就不发这个请求。
 }
 
 void RegistryModel::probe()
 {
+    if (m_resolved || m_probing)
+        return;
+    m_probing = true;
     // The registry is the official successor to the static catalog; until it is
     // live on the main domain, the E2E staging deployment answers the API.
     m_http->getJson(QStringLiteral("https://plugins.omarchy.org/plugins.json?per_page=1"), QStringLiteral("probe"));
@@ -109,6 +114,7 @@ void RegistryModel::probe()
 
 void RegistryModel::resolveBase(const QString &base)
 {
+    m_probing = false;
     QString b = base;
     while (b.endsWith(QLatin1Char('/')))
         b.chop(1);
@@ -146,6 +152,11 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
             m_error = QStringLiteral("注册表响应无法解析: %1").arg(pe.errorString());
             emit loadingChanged();
             emit errorChanged();
+            // 加载期间排队的重新加载不能丢，否则会卡在旧状态
+            if (m_reloadQueued) {
+                m_reloadQueued = false;
+                reload();
+            }
             return;
         }
         const QJsonObject root = doc.object();
@@ -194,6 +205,11 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
         emit countChanged();
         emit moreChanged();
         emit errorChanged();
+        // 这一页已落地：把加载期间排队的 reload 立刻补上（generation 已在排队时递增）。
+        if (m_reloadQueued) {
+            m_reloadQueued = false;
+            reload();
+        }
         return;
     }
 
@@ -226,6 +242,7 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
         m.insert("capabilities", latest.value(QStringLiteral("capabilities")).toObject().toVariantMap());
         m.insert("latest", latest.toVariantMap());
         m.insert("installed", m_installed.contains(m.value("id").toString()));
+        cacheDetail(slug, m);
         emit detailReady(m);
     }
 }
@@ -244,6 +261,10 @@ void RegistryModel::onFailed(const QString &tag, const QString &error)
         m_error = QStringLiteral("注册表加载失败: %1").arg(error);
         emit loadingChanged();
         emit errorChanged();
+        if (m_reloadQueued) {
+            m_reloadQueued = false;
+            reload();
+        }
         return;
     }
     if (tag.startsWith(QLatin1String("detail:"))) {
@@ -255,12 +276,15 @@ void RegistryModel::reload()
 {
     if (!m_resolved) {
         m_pendingLoad = true;
+        probe();
         return;
     }
     if (m_loading) {
+        // 有页请求在飞：记下来，等它的响应（成功/失败/解析失败）回来后立刻重载
         m_reloadQueued = true;
         return;
     }
+    m_reloadQueued = false;
     ++m_gen;
     beginResetModel();
     m_items.clear();
@@ -387,11 +411,34 @@ QVariantMap RegistryModel::get(int row) const
     return m;
 }
 
+void RegistryModel::cacheDetail(const QString &slug, const QVariantMap &detail)
+{
+    if (slug.isEmpty() || detail.isEmpty())
+        return;
+    m_detailCache.insert(slug, detail);
+    m_detailOrder.removeAll(slug);
+    m_detailOrder.append(slug);
+    while (m_detailOrder.size() > kDetailCacheMax) {
+        const QString old = m_detailOrder.takeFirst();
+        m_detailCache.remove(old);
+    }
+}
+
 void RegistryModel::requestDetail(const QString &publisher, const QString &name)
 {
     if (!m_resolved || publisher.isEmpty() || name.isEmpty())
         return;
     const QString slug = publisher + QLatin1Char('/') + name;
+
+    // 同一张卡片重新点开：直接重发缓存里的详情，不再打网络（失败不缓存）。
+    const auto it = m_detailCache.constFind(slug);
+    if (it != m_detailCache.constEnd()) {
+        QVariantMap m = it.value();
+        m.insert(QStringLiteral("installed"), m_installed.contains(m.value(QStringLiteral("id")).toString()));
+        emit detailReady(m);
+        return;
+    }
+
     const QString url = m_base + QStringLiteral("/plugins/") + publisher + QLatin1Char('/') + name + QStringLiteral(".json");
     m_http->getJson(url, QStringLiteral("detail:") + slug);
 }

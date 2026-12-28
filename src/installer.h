@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 
@@ -52,10 +53,13 @@ private:
     void setBusy(const QString &id, const QString &kind);
     void appendLog(const QString &line);
     void runCli(const QString &id, const QString &kind, const QStringList &args);
+    void drainCliLines();
 
     bool m_busy = false;
     QString m_busyId;
     QString m_busyKind;
     QString m_log;
     QProcess *m_proc = nullptr;
+    QByteArray m_cliBuf;   // CLI 输出的未成行尾巴（按行切分后才写日志）
+    QString m_cliTail;     // CLI 输出的最后一个非空行（失败时作为提示）
 };

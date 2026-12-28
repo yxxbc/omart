@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QJsonObject>
 #include <QSet>
 #include <QStringList>
@@ -103,10 +104,12 @@ private:
     void loadPage(int page);
     void onGot(const QString &tag, const QByteArray &body);
     void onFailed(const QString &tag, const QString &error);
+    void cacheDetail(const QString &slug, const QVariantMap &detail);
 
     Http *m_http = nullptr;
     QString m_base;
     bool m_resolved = false;
+    bool m_probing = false;
     bool m_pendingLoad = false;
     QVector<QJsonObject> m_items;
     QSet<QString> m_installed;
@@ -120,4 +123,7 @@ private:
     QTimer m_debounce;
     bool m_reloadQueued = false;
     int m_gen = 0;
+    // 详情缓存：key 为 "publisher/name"，最多 kDetailCacheMax 条（LRU 顺序）。
+    QHash<QString, QVariantMap> m_detailCache;
+    QStringList m_detailOrder;
 };

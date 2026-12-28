@@ -1,23 +1,57 @@
 #pragma once
 
+#include <QColor>
+#include <QFileSystemWatcher>
+#include <QHash>
+#include <QLocalSocket>
 #include <QObject>
+#include <QProcess>
+#include <QTimer>
 #include <QVariantMap>
 
-// Colours for the UI. When Omarchy's current theme exposes colors.toml, the
-// store follows it (background / foreground / accent / ANSI colours), so the
-// window sits in the desktop instead of fighting it.
+// 跟随 Omarchy 主题：整份调色板、明暗、Hyprland 的窗口圆角（radius）、
+// 以及 `omarchy display text size` 设置的界面字号（textSize）。
+// 实现思路对齐 Omarchy 官方 app skill（omarchy-make-app）里的 Theme 模板：
+// 读 ~/.local/state/omarchy/current/theme/colors.toml，监听文件变化，
+// 只在 Hyprland 事件套接字报 configreloaded 时重新问 hyprctl 要圆角，不轮询。
+//
+// QML 侧既可以用 theme.background / accent / foreground / light / radius /
+// textSize，也可以继续用 theme.colors.* （派生好的整套颜色）。
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
+    Q_PROPERTY(QColor accent READ accent NOTIFY changed)
+    Q_PROPERTY(QColor accentForeground READ accentForeground NOTIFY changed)
+    Q_PROPERTY(QColor background READ background NOTIFY changed)
+    Q_PROPERTY(QColor foreground READ foreground NOTIFY changed)
+    Q_PROPERTY(bool light READ light NOTIFY changed)
+    Q_PROPERTY(int radius READ radius NOTIFY changed)
+    Q_PROPERTY(int textSize READ textSize NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(bool fromOmarchy READ fromOmarchy NOTIFY changed)
 
 public:
-    explicit Theme(QObject *parent = nullptr);
+    // 测试可传临时目录、假的 hyprctl 和自己的事件套接字。
+    explicit Theme(const QString &directory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
+                   const QString &hyprlandEvents = {});
+    ~Theme() override;
 
-    QVariantMap colors() const { return m_colors; }
+    QVariantMap colors() const { return m_derived; }
+    QColor accent() const { return color(QStringLiteral("accent")); }
+    QColor accentForeground() const;
+    QColor background() const { return color(QStringLiteral("background")); }
+    QColor foreground() const { return color(QStringLiteral("foreground")); }
+    bool light() const { return m_light; }
+    int radius() const { return m_radius; }
+    int textSize() const { return m_textSize; }
     QString name() const { return m_name; }
     bool fromOmarchy() const { return m_fromOmarchy; }
+
+    struct Palette {
+        QHash<QString, QColor> colors;
+        bool light = false;
+    };
+    static Palette readThemeColors(const QString &path);
 
     Q_INVOKABLE void reload();
 
@@ -25,7 +59,27 @@ signals:
     void changed();
 
 private:
-    QVariantMap m_colors;
-    QString m_name = QStringLiteral("dark");
+    QColor color(const QString &key) const;
+    void refreshRounding();
+    void readTextSize();
+    void rebuildDerived();
+    void watch();
+
+    QString m_directory;
+    QString m_shellToml;
+    QHash<QString, QColor> m_colors;
+    QVariantMap m_derived;
+    bool m_light = false;
     bool m_fromOmarchy = false;
+    QString m_name = QStringLiteral("dark");
+    int m_radius = 0;
+    int m_textSize = 12;
+    QFileSystemWatcher m_watcher;
+    QTimer m_debounce;
+    QString m_hyprctl;
+    bool m_roundingAgain = false;
+    QProcess m_roundingProcess;
+    QTimer m_roundingTimeout;
+    QLocalSocket m_events;
+    QTimer m_reconnect;
 };

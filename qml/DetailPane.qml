@@ -1,15 +1,22 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 // Right-hand pane: everything known about the selected plugin, plus the actions.
+// It can take the keyboard itself (Tab): Space/Enter then runs the main action
+// (install), Esc closes and returns to the grid.
 Item {
     id: pane
+
+    focus: true
+    activeFocusOnTab: true
 
     property var detail: ({})
     property string logText: ""
     property bool busy: false
     property string busyKind: ""
+    property string busyId: ""
     property bool omarchyAvailable: true
     property string baseUrl: ""
 
@@ -19,15 +26,101 @@ Item {
     signal closeRequested()
 
     readonly property bool isRegistry: detail.source === "registry"
+    readonly property bool builtin: detail.builtin === true
+    readonly property bool installed: detail.installed === true
+    readonly property bool installable: detail.installable === true
+    // The installer is currently working on the plugin shown here.
+    readonly property bool busyHere: busy && busyId === (detail.id || "")
+    readonly property string monoFamily: Qt.platform.os === "osx" ? "Menlo" : "monospace"
+    readonly property string detailKey: (detail.id || "") + "|" + (detail.source || "")
+
+    // Two-step removal: first click arms the button, second click removes.
+    property bool removeArmed: false
+    property bool copied: false
+
+    // Action button labels; while this plugin is the busy one they switch to
+    // the progressive form and the buttons are disabled.
+    readonly property string installLabel: (busyHere && busyKind === "install") ? qsTr("安装中…") : qsTr("安装")
+    readonly property string removeLabel: (busyHere && busyKind === "remove") ? qsTr("卸载中…")
+                                         : (removeArmed ? qsTr("确认卸载") : qsTr("卸载"))
+    readonly property string updateLabel: (busyHere && busyKind === "update") ? qsTr("更新中…") : qsTr("更新")
+
+    // Type scale follows `omarchy display text size`.
+    readonly property int fsSmall: theme.textSize - 1
+    readonly property int fsMeta: theme.textSize
+    readonly property int fsBody: theme.textSize + 1
+    readonly property int fsAction: theme.textSize + 2
+    readonly property int fsTitle: theme.textSize + 10
+    readonly property int rSmall: Math.min(4, theme.radius)
+
+    // A fill colour for the confirm-removal button: dark ink on a bright danger
+    // colour, white on a dark one, so the label reads on light and dark themes.
+    readonly property color dangerFill: theme.colors.danger
+    readonly property color dangerInk: (0.2126 * dangerFill.r + 0.7152 * dangerFill.g + 0.0722 * dangerFill.b) > 0.55
+                                       ? "#0b0c10" : "#ffffff"
+    // Hovering a danger fill brightens it on a dark theme, but on a light theme
+    // the ink is white, so darken instead to keep the label readable.
+    readonly property color dangerFillHover: theme.light ? Qt.darker(dangerFill, 1.12) : Qt.lighter(dangerFill, 1.15)
+    // Warning / danger text on their tinted boxes: on a light theme the raw hue
+    // is too pale against a pale tint, so darken it until it reads.
+    readonly property color warnText: theme.light ? Qt.darker(theme.colors.warn, 1.8) : theme.colors.warn
+    readonly property color dangerText: theme.light ? Qt.darker(theme.colors.danger, 1.4) : theme.colors.danger
+
+    // The keyboard belongs to the pane itself, not to one of its text fields.
+    readonly property bool keyboardFocused: activeFocus && Window.activeFocusItem === pane
+    // The main action (Space / Enter with the pane focused): install when it can.
+    readonly property bool canInstall: !installed && installable && omarchyAvailable && !busy
+
+    function primaryAction() {
+        if (canInstall)
+            installRequested();
+    }
+
+    Keys.onSpacePressed: function(event) {
+        if (pane.keyboardFocused) {
+            pane.primaryAction();
+            event.accepted = true;
+        } else {
+            event.accepted = false;
+        }
+    }
+    Keys.onReturnPressed: function(event) {
+        if (pane.keyboardFocused) {
+            pane.primaryAction();
+            event.accepted = true;
+        } else {
+            event.accepted = false;
+        }
+    }
+    Keys.onEnterPressed: function(event) {
+        if (pane.keyboardFocused) {
+            pane.primaryAction();
+            event.accepted = true;
+        } else {
+            event.accepted = false;
+        }
+    }
+    Keys.onEscapePressed: function(event) {
+        if (pane.keyboardFocused) {
+            pane.closeRequested();
+            event.accepted = true;
+        } else {
+            event.accepted = false;
+        }
+    }
+
     readonly property string image: (detail.detailImage && detail.detailImage.length) ? detail.detailImage
                                  : ((detail.thumbnail && detail.thumbnail.length) ? detail.thumbnail : "")
 
     readonly property var badges: {
         var b = [];
+        if (detail.builtin === true) b.push(qsTr("内置插件"));
+        if (detail.builtin === true && detail.installed === true) b.push(qsTr("已安装"));
         if (detail.version) b.push("v" + detail.version);
         if (detail.kind) b.push(detail.kind);
         if (detail.categoryLabel || detail.category) b.push(detail.categoryLabel || detail.category);
         if (detail.license) b.push(detail.license);
+        if (detail.rating > 0) b.push("★ " + Number(detail.rating).toFixed(1));
         if (detail.stars > 0) b.push("★ " + detail.stars);
         if (detail.downloads > 0) b.push("↓ " + detail.downloads);
         if (detail.verification === "verified") b.push("已验证");
@@ -36,63 +129,112 @@ Item {
         return b;
     }
 
+    function disarm() {
+        removeArmed = false;
+        armTimer.stop();
+    }
+
+    // A different plugin came up (or the same one after a stale state): reset
+    // the confirm/copied affordances.
+    onDetailKeyChanged: {
+        disarm();
+        copied = false;
+        copyTimer.stop();
+    }
+    onBusyChanged: {
+        if (busy)
+            disarm();
+    }
+
+    Timer {
+        id: armTimer
+        interval: 3000
+        onTriggered: pane.removeArmed = false
+    }
+
+    Timer {
+        id: copyTimer
+        interval: 1600
+        onTriggered: pane.copied = false
+    }
+
     Rectangle {
         anchors.fill: parent
         color: theme.colors.bgAlt
     }
 
-    ScrollView {
+    // Flickable rather than ScrollView: the attached ScrollBar gets sized and
+    // positioned by the Flickable itself, which keeps the slim scrollbar working.
+    Flickable {
         id: scroll
         anchors.fill: parent
         clip: true
-        contentWidth: availableWidth
+        contentWidth: width
+        contentHeight: contentColumn.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: SlimScrollBar { }
 
         ColumnLayout {
+            id: contentColumn
             x: 18
-            width: scroll.availableWidth - 36
+            y: 0
+            width: scroll.width - 36
             spacing: 12
 
             // ---- header -------------------------------------------------
-            RowLayout {
+            ColumnLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 16
-                spacing: 8
+                Layout.topMargin: 18
+                spacing: 6
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: detail.name || ""
+                        color: theme.colors.fg
+                        font.pixelSize: pane.fsTitle
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                    }
+                    Rectangle {
+                        objectName: "detailCloseButton"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: width / 2
+                        color: closeMouse.containsMouse ? theme.colors.chip : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✕"
+                            color: closeMouse.containsMouse ? theme.colors.fg : theme.colors.fgMuted
+                            font.pixelSize: pane.fsBody
+                        }
+                        MouseArea {
+                            id: closeMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: pane.closeRequested()
+                        }
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
-                    text: detail.name || ""
-                    color: theme.colors.fg
-                    font.pixelSize: 22
-                    font.bold: true
-                    wrapMode: Text.Wrap
-                }
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: closeMouse.containsMouse ? theme.colors.chip : "transparent"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "✕"
-                        color: theme.colors.fgMuted
-                        font.pixelSize: 13
-                    }
-                    MouseArea {
-                        id: closeMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: pane.closeRequested()
-                    }
+                    visible: (detail.author || "").length > 0
+                    text: detail.author || ""
+                    color: theme.colors.fgMuted
+                    font.pixelSize: pane.fsBody
+                    elide: Text.ElideRight
                 }
             }
 
-            Text {
+            Rectangle {
                 Layout.fillWidth: true
-                visible: (detail.author || "").length > 0
-                text: detail.author || ""
-                color: theme.colors.fgMuted
-                font.pixelSize: 13
+                Layout.preferredHeight: 1
+                color: theme.colors.border
             }
 
             // ---- preview image ------------------------------------------
@@ -100,7 +242,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(260, width * 0.62)
                 visible: pane.image.length > 0
-                radius: 12
+                radius: theme.radius
                 color: theme.colors.bg
                 border.width: 1
                 border.color: theme.colors.border
@@ -124,7 +266,7 @@ Item {
                 Repeater {
                     model: pane.badges
                     Rectangle {
-                        radius: 8
+                        radius: pane.rSmall
                         color: theme.colors.chip
                         width: badgeLabel.implicitWidth + 16
                         height: 24
@@ -133,7 +275,7 @@ Item {
                             anchors.centerIn: parent
                             text: modelData
                             color: theme.colors.fgMuted
-                            font.pixelSize: 11
+                            font.pixelSize: pane.fsSmall
                         }
                     }
                 }
@@ -146,19 +288,23 @@ Item {
 
                 // Install
                 Rectangle {
-                    visible: detail.installed !== true && detail.installable === true
-                    Layout.preferredWidth: 116
+                    id: installBtn
+                    objectName: "installBtn"
+                    visible: !pane.installed && pane.installable
+                    Layout.preferredWidth: 112
                     Layout.preferredHeight: 38
-                    radius: 10
+                    radius: theme.radius
                     color: pane.omarchyAvailable && !pane.busy
                            ? (installMouse.containsMouse ? theme.colors.accentHover : theme.colors.accent)
-                           : theme.colors.chip
-                    opacity: pane.omarchyAvailable && !pane.busy ? 1 : 0.6
+                           : (pane.busyHere ? theme.colors.accentSoft : theme.colors.chip)
+                    opacity: pane.busyHere || (pane.omarchyAvailable && !pane.busy) ? 1 : 0.62
+                    Behavior on color { ColorAnimation { duration: 90 } }
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("安装")
-                        color: theme.colors.accentText
-                        font.pixelSize: 14
+                        text: pane.installLabel
+                        color: pane.omarchyAvailable && !pane.busy ? theme.colors.accentText
+                             : (pane.busyHere ? theme.colors.fg : theme.colors.fgMuted)
+                        font.pixelSize: pane.fsAction
                         font.bold: true
                     }
                     MouseArea {
@@ -171,20 +317,26 @@ Item {
                     }
                 }
 
-                // Installed state: remove + update
+                // Installed state: remove + update (builtin plugins cannot be removed or updated)
                 Rectangle {
-                    visible: detail.installed === true
-                    Layout.preferredWidth: 116
+                    id: removeBtn
+                    objectName: "removeBtn"
+                    visible: pane.installed && !pane.builtin
+                    Layout.preferredWidth: 112
                     Layout.preferredHeight: 38
-                    radius: 10
-                    color: removeMouse.containsMouse ? theme.colors.dangerSoft : theme.colors.chip
+                    radius: theme.radius
+                    color: pane.removeArmed
+                           ? (removeMouse.containsMouse ? pane.dangerFillHover : pane.dangerFill)
+                           : (removeMouse.containsMouse ? theme.colors.dangerSoft : theme.colors.chip)
                     border.width: 1
-                    border.color: theme.colors.border
+                    border.color: pane.removeArmed ? theme.colors.danger : theme.colors.border
+                    opacity: pane.busy || !pane.omarchyAvailable ? 0.58 : 1
+                    Behavior on color { ColorAnimation { duration: 90 } }
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("卸载")
-                        color: theme.colors.danger
-                        font.pixelSize: 14
+                        text: pane.removeLabel
+                        color: pane.removeArmed ? pane.dangerInk : pane.dangerText
+                        font.pixelSize: pane.fsAction
                         font.bold: true
                     }
                     MouseArea {
@@ -193,23 +345,34 @@ Item {
                         hoverEnabled: true
                         enabled: !pane.busy && pane.omarchyAvailable
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: pane.removeRequested()
+                        onClicked: {
+                            if (pane.removeArmed) {
+                                pane.disarm();
+                                pane.removeRequested();
+                            } else {
+                                pane.removeArmed = true;
+                                armTimer.restart();
+                            }
+                        }
                     }
                 }
 
                 Rectangle {
-                    visible: detail.installed === true && !pane.isRegistry
-                    Layout.preferredWidth: 92
+                    id: updateBtn
+                    objectName: "updateBtn"
+                    visible: pane.installed && !pane.isRegistry && !pane.builtin
+                    Layout.preferredWidth: 84
                     Layout.preferredHeight: 38
-                    radius: 10
+                    radius: theme.radius
                     color: updateMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
                     border.width: 1
-                    border.color: theme.colors.border
+                    border.color: updateMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
+                    opacity: pane.busy || !pane.omarchyAvailable ? 0.58 : 1
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("更新")
+                        text: pane.updateLabel
                         color: theme.colors.fg
-                        font.pixelSize: 14
+                        font.pixelSize: pane.fsBody
                     }
                     MouseArea {
                         id: updateMouse
@@ -226,17 +389,17 @@ Item {
                 // Links
                 Rectangle {
                     visible: (detail.pageUrl || "").length > 0
-                    Layout.preferredWidth: 84
+                    Layout.preferredWidth: 80
                     Layout.preferredHeight: 38
-                    radius: 10
+                    radius: theme.radius
                     color: pageMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
                     border.width: 1
-                    border.color: theme.colors.border
+                    border.color: pageMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
                     Text {
                         anchors.centerIn: parent
                         text: qsTr("页面")
                         color: theme.colors.fg
-                        font.pixelSize: 13
+                        font.pixelSize: pane.fsBody
                     }
                     MouseArea {
                         id: pageMouse
@@ -248,17 +411,17 @@ Item {
                 }
                 Rectangle {
                     visible: (detail.repo || "").length > 0
-                    Layout.preferredWidth: 84
+                    Layout.preferredWidth: 80
                     Layout.preferredHeight: 38
-                    radius: 10
+                    radius: theme.radius
                     color: repoMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
                     border.width: 1
-                    border.color: theme.colors.border
+                    border.color: repoMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
                     Text {
                         anchors.centerIn: parent
                         text: qsTr("仓库")
                         color: theme.colors.fg
-                        font.pixelSize: 13
+                        font.pixelSize: pane.fsBody
                     }
                     MouseArea {
                         id: repoMouse
@@ -270,20 +433,38 @@ Item {
                 }
             }
 
+            // ---- builtin note ------------------------------------------------
+            Rectangle {
+                visible: pane.builtin
+                Layout.fillWidth: true
+                radius: theme.radius
+                color: theme.colors.chip
+                implicitHeight: builtinNote.implicitHeight + 20
+                Text {
+                    id: builtinNote
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    text: qsTr("内置插件：随 Omarchy 一起提供，不能卸载或更新。")
+                    color: theme.colors.fgMuted
+                    font.pixelSize: pane.fsMeta
+                    wrapMode: Text.Wrap
+                }
+            }
+
             Text {
                 Layout.fillWidth: true
                 visible: !pane.omarchyAvailable
                 text: qsTr("未检测到 omarchy 命令：这里只能浏览，安装/卸载需在 Omarchy (Arch Linux) 上进行。")
                 color: theme.colors.fgDim
-                font.pixelSize: 11
+                font.pixelSize: pane.fsSmall
                 wrapMode: Text.Wrap
             }
 
             // ---- not installable hint ----------------------------------------
             Rectangle {
-                visible: detail.installable !== true && detail.installed !== true
+                visible: !pane.installable && !pane.installed
                 Layout.fillWidth: true
-                radius: 10
+                radius: theme.radius
                 color: theme.colors.warnSoft
                 implicitHeight: notInstallable.implicitHeight + 20
                 Text {
@@ -291,8 +472,8 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 10
                     text: (detail.installNote ? detail.installNote + "\n" : "") + qsTr("此条目不能一键安装，请按仓库说明手动设置。")
-                    color: theme.colors.warn
-                    font.pixelSize: 12
+                    color: pane.warnText
+                    font.pixelSize: pane.fsMeta
                     wrapMode: Text.Wrap
                 }
             }
@@ -302,7 +483,7 @@ Item {
                 model: (detail.source === "registry" && detail.notices) ? detail.notices : []
                 Rectangle {
                     Layout.fillWidth: true
-                    radius: 10
+                    radius: theme.radius
                     color: modelData.tone === "danger" || modelData.tone === "error" ? theme.colors.dangerSoft : theme.colors.warnSoft
                     implicitHeight: noticeCol.implicitHeight + 20
                     ColumnLayout {
@@ -312,15 +493,15 @@ Item {
                         spacing: 3
                         Text {
                             text: modelData.title || modelData.kind || qsTr("提示")
-                            color: modelData.tone === "danger" ? theme.colors.danger : theme.colors.warn
-                            font.pixelSize: 13
+                            color: modelData.tone === "danger" ? pane.dangerText : pane.warnText
+                            font.pixelSize: pane.fsBody
                             font.bold: true
                         }
                         Text {
                             Layout.fillWidth: true
                             text: modelData.body || ""
                             color: theme.colors.fg
-                            font.pixelSize: 12
+                            font.pixelSize: pane.fsMeta
                             wrapMode: Text.Wrap
                         }
                     }
@@ -333,7 +514,7 @@ Item {
                 visible: (detail.summary || "").length > 0
                 text: detail.summary || ""
                 color: theme.colors.fg
-                font.pixelSize: 13
+                font.pixelSize: pane.fsBody
                 wrapMode: Text.Wrap
                 lineHeight: 1.25
             }
@@ -346,7 +527,7 @@ Item {
                 Repeater {
                     model: detail.tags || []
                     Rectangle {
-                        radius: 8
+                        radius: pane.rSmall
                         color: "transparent"
                         border.width: 1
                         border.color: theme.colors.border
@@ -357,7 +538,7 @@ Item {
                             anchors.centerIn: parent
                             text: "#" + modelData
                             color: theme.colors.fgDim
-                            font.pixelSize: 11
+                            font.pixelSize: pane.fsSmall
                         }
                     }
                 }
@@ -367,22 +548,79 @@ Item {
             Rectangle {
                 visible: (detail.installCommand || "").length > 0
                 Layout.fillWidth: true
-                radius: 10
+                radius: theme.radius
                 color: theme.colors.card
                 border.width: 1
                 border.color: theme.colors.border
                 implicitHeight: cmdText.implicitHeight + 20
+
+                Text {
+                    id: cmdPrompt
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.top: parent.top
+                    anchors.topMargin: 10
+                    text: "$"
+                    color: theme.colors.accent
+                    font.family: pane.monoFamily
+                    font.pixelSize: pane.fsMeta
+                }
                 TextEdit {
                     id: cmdText
-                    anchors.fill: parent
-                    anchors.margins: 10
+                    anchors.left: cmdPrompt.right
+                    anchors.leftMargin: 6
+                    anchors.top: parent.top
+                    anchors.topMargin: 10
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 10
+                    anchors.right: copyBtn.left
+                    anchors.rightMargin: 8
                     readOnly: true
                     selectByMouse: true
-                    text: "$ " + (detail.installCommand || "")
+                    text: detail.installCommand || ""
                     color: theme.colors.fgMuted
-                    font.family: Qt.platform.os === "osx" ? "Menlo" : "monospace"
-                    font.pixelSize: 12
+                    font.family: pane.monoFamily
+                    font.pixelSize: pane.fsMeta
                     wrapMode: Text.WrapAnywhere
+                    selectionColor: theme.colors.accent
+                    selectedTextColor: theme.colors.accentText
+                }
+                Rectangle {
+                    id: copyBtn
+                    objectName: "copyBtn"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.top: parent.top
+                    anchors.topMargin: 8
+                    width: 56
+                    height: 24
+                    radius: pane.rSmall
+                    color: pane.copied ? theme.colors.ok
+                         : (copyMouse.containsMouse ? theme.colors.cardHover : theme.colors.bgAlt)
+                    border.width: 1
+                    border.color: pane.copied ? theme.colors.ok
+                                 : (copyMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border)
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                    Text {
+                        anchors.centerIn: parent
+                        text: pane.copied ? qsTr("已复制") : qsTr("复制")
+                        color: pane.copied ? "#0b0c10"
+                             : (copyMouse.containsMouse ? theme.colors.fg : theme.colors.fgMuted)
+                        font.pixelSize: pane.fsSmall
+                        font.bold: pane.copied
+                    }
+                    MouseArea {
+                        id: copyMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            cmdText.selectAll();
+                            cmdText.copy();
+                            pane.copied = true;
+                            copyTimer.restart();
+                        }
+                    }
                 }
             }
 
@@ -395,7 +633,7 @@ Item {
                 Text {
                     text: qsTr("能力与访问")
                     color: theme.colors.fg
-                    font.pixelSize: 13
+                    font.pixelSize: pane.fsBody
                     font.bold: true
                 }
                 Repeater {
@@ -406,15 +644,15 @@ Item {
                         Text {
                             text: modelData.label || ""
                             color: theme.colors.fgMuted
-                            font.pixelSize: 12
+                            font.pixelSize: pane.fsMeta
                             Layout.preferredWidth: 110
                         }
                         Text {
                             Layout.fillWidth: true
                             text: (modelData.items || []).join(", ")
                             color: modelData.code ? theme.colors.fg : theme.colors.fgMuted
-                            font.family: modelData.code ? (Qt.platform.os === "osx" ? "Menlo" : "monospace") : Qt.application.font.family
-                            font.pixelSize: 12
+                            font.family: modelData.code ? pane.monoFamily : Qt.application.font.family
+                            font.pixelSize: pane.fsMeta
                             wrapMode: Text.Wrap
                         }
                     }
@@ -429,7 +667,7 @@ Item {
                 Text {
                     text: qsTr("版本")
                     color: theme.colors.fg
-                    font.pixelSize: 13
+                    font.pixelSize: pane.fsBody
                     font.bold: true
                 }
                 Repeater {
@@ -440,19 +678,19 @@ Item {
                         Text {
                             text: modelData.version || ""
                             color: theme.colors.fg
-                            font.pixelSize: 12
+                            font.pixelSize: pane.fsMeta
                         }
                         Text {
                             visible: !!modelData.yanked
                             text: qsTr("已撤回")
-                            color: theme.colors.danger
-                            font.pixelSize: 11
+                            color: pane.dangerText
+                            font.pixelSize: pane.fsSmall
                         }
                         Item { Layout.fillWidth: true }
                         Text {
                             text: modelData.published_at ? String(modelData.published_at).slice(0, 10) : ""
                             color: theme.colors.fgDim
-                            font.pixelSize: 11
+                            font.pixelSize: pane.fsSmall
                         }
                     }
                 }
@@ -465,7 +703,7 @@ Item {
                 textFormat: Text.MarkdownText
                 text: detail.readme || ""
                 color: theme.colors.fgMuted
-                font.pixelSize: 13
+                font.pixelSize: pane.fsBody
                 wrapMode: Text.Wrap
                 lineHeight: 1.3
             }
@@ -479,12 +717,12 @@ Item {
                 Text {
                     text: qsTr("安装日志")
                     color: theme.colors.fg
-                    font.pixelSize: 13
+                    font.pixelSize: pane.fsBody
                     font.bold: true
                 }
                 Rectangle {
                     Layout.fillWidth: true
-                    radius: 10
+                    radius: theme.radius
                     color: theme.colors.bg
                     border.width: 1
                     border.color: theme.colors.border
@@ -495,7 +733,9 @@ Item {
                         anchors.margins: 10
                         clip: true
                         contentHeight: logTextItem.implicitHeight
+                        contentWidth: width
                         boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: SlimScrollBar { }
                         TextEdit {
                             id: logTextItem
                             width: logFlick.width
@@ -503,8 +743,8 @@ Item {
                             selectByMouse: true
                             text: pane.logText
                             color: theme.colors.fgMuted
-                            font.family: Qt.platform.os === "osx" ? "Menlo" : "monospace"
-                            font.pixelSize: 11
+                            font.family: pane.monoFamily
+                            font.pixelSize: pane.fsSmall
                             wrapMode: Text.WrapAnywhere
                             onTextChanged: logFlick.contentY = Math.max(0, contentHeight - logFlick.height)
                         }
@@ -512,11 +752,5 @@ Item {
                 }
             }
         }
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        color: "transparent"
-        border.width: 0
     }
 }

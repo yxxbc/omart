@@ -1,12 +1,62 @@
+// 主题监听思路来自 Omarchy 官方 app skill（omarchy-make-app）的 Theme 模板，
+// 原实现见 Omacut（MIT, David Heinemeier Hansson）。
 #include "theme.h"
 
-#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
+#include <QStandardPaths>
+#include <cmath>
 
 namespace {
+
+// 没有 Omarchy 时的兜底：深色底 + Omarchy 的黄色强调色。
+const QHash<QString, QColor> &fallbackColors()
+{
+    static const QHash<QString, QColor> colors{
+        {QStringLiteral("accent"), QColor(QStringLiteral("#FFD60A"))},
+        {QStringLiteral("background"), QColor(QStringLiteral("#0e0e10"))},
+        {QStringLiteral("foreground"), QColor(QStringLiteral("#e6e6e9"))},
+        {QStringLiteral("selection"), QColor(QStringLiteral("#3a3a40"))},
+        {QStringLiteral("muted"), QColor(QStringLiteral("#5c5c66"))},
+        {QStringLiteral("red"), QColor(QStringLiteral("#f7768e"))},
+        {QStringLiteral("green"), QColor(QStringLiteral("#9ece6a"))},
+        {QStringLiteral("yellow"), QColor(QStringLiteral("#e0af68"))},
+        {QStringLiteral("orange"), QColor(QStringLiteral("#ff9e64"))},
+        {QStringLiteral("blue"), QColor(QStringLiteral("#7aa2f7"))},
+        {QStringLiteral("magenta"), QColor(QStringLiteral("#bb9af7"))},
+        {QStringLiteral("cyan"), QColor(QStringLiteral("#7dcfff"))},
+    };
+    return colors;
+}
+
+// 老主题和手写主题对个别颜色叫法不同；按 omarchy-theme-color 的顺序取第一个存在的别名。
+const QList<QStringList> &aliases()
+{
+    static const QList<QStringList> aliases{
+        {QStringLiteral("background"), QStringLiteral("bg"), QStringLiteral("color0")},
+        {QStringLiteral("foreground"), QStringLiteral("fg"), QStringLiteral("color7")},
+        {QStringLiteral("red"), QStringLiteral("color1")},
+        {QStringLiteral("green"), QStringLiteral("color2")},
+        {QStringLiteral("yellow"), QStringLiteral("color3")},
+        {QStringLiteral("blue"), QStringLiteral("color4")},
+        {QStringLiteral("magenta"), QStringLiteral("color5"), QStringLiteral("purple")},
+        {QStringLiteral("cyan"), QStringLiteral("color6")},
+        {QStringLiteral("muted"), QStringLiteral("color8"), QStringLiteral("dark_foreground")},
+        {QStringLiteral("selection"), QStringLiteral("selection_background"), QStringLiteral("color8"), QStringLiteral("background")},
+        {QStringLiteral("orange"), QStringLiteral("yellow")},
+    };
+    return aliases;
+}
+
+double luminance(const QColor &c)
+{
+    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
 
 QColor blend(const QColor &a, const QColor &b, double t)
 {
@@ -15,88 +65,271 @@ QColor blend(const QColor &a, const QColor &b, double t)
                              a.blueF() * (1 - t) + b.blueF() * t);
 }
 
-double luminance(const QColor &c)
-{
-    return 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
-}
-
 QString hex(const QColor &c)
 {
     return c.name(QColor::HexRgb);
 }
 
-QVariantMap makeColors(const QMap<QString, QColor> &src)
-{
-    const QColor bg = src.value(QStringLiteral("background"), QColor(QStringLiteral("#101114")));
-    const QColor fg = src.value(QStringLiteral("foreground"), QColor(QStringLiteral("#e4e4e7")));
-    QColor accent = src.value(QStringLiteral("accent"), src.value(QStringLiteral("color4"), QColor(QStringLiteral("#7aa2f7"))));
-    if (luminance(accent) < 0.25)
-        accent = accent.lighter(160);
-
-    const QColor danger = src.value(QStringLiteral("color1"), QColor(QStringLiteral("#e06c75")));
-    const QColor ok = src.value(QStringLiteral("color2"), QColor(QStringLiteral("#98c379")));
-    const QColor warn = src.value(QStringLiteral("color3"), QColor(QStringLiteral("#e5c07b")));
-
-    QVariantMap m;
-    m.insert("bg", hex(bg));
-    m.insert("bgAlt", hex(blend(bg, fg, 0.03)));
-    m.insert("card", hex(blend(bg, fg, 0.055)));
-    m.insert("cardHover", hex(blend(bg, fg, 0.10)));
-    m.insert("chip", hex(blend(bg, fg, 0.12)));
-    m.insert("border", hex(blend(bg, fg, 0.17)));
-    m.insert("borderStrong", hex(blend(bg, fg, 0.28)));
-    m.insert("fg", hex(fg));
-    m.insert("fgMuted", hex(blend(fg, bg, 0.35)));
-    m.insert("fgDim", hex(blend(fg, bg, 0.55)));
-    m.insert("accent", hex(accent));
-    m.insert("accentHover", hex(blend(accent, fg, 0.18)));
-    m.insert("accentSoft", hex(blend(bg, accent, 0.22)));
-    m.insert("accentText", luminance(accent) > 0.55 ? QStringLiteral("#0b0c10") : QStringLiteral("#ffffff"));
-    m.insert("danger", hex(danger));
-    m.insert("warn", hex(warn));
-    m.insert("ok", hex(ok));
-    m.insert("dangerSoft", hex(blend(bg, danger, 0.22)));
-    m.insert("warnSoft", hex(blend(bg, warn, 0.22)));
-    return m;
-}
-
 } // namespace
 
-Theme::Theme(QObject *parent)
+Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent)
+    , m_directory(directory.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/state/omarchy/current") : directory)
+    , m_shellToml(directory.isEmpty() ? QDir::homePath() + QStringLiteral("/.config/omarchy/shell.toml")
+                                      : directory + QStringLiteral("/shell.toml"))
 {
+    m_debounce.setSingleShot(true);
+    m_debounce.setInterval(80);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
+    connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
+
+    // 圆角跟着 Hyprland 实际生效的 decoration:rounding 走（主题和用户配置都可能改它），
+    // 所以问 hyprctl；没有 Hyprland 时保持尖角，跟 Omarchy 默认一致。
+    const bool hyprland = directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE");
+    m_hyprctl = !hyprctl.isEmpty() ? hyprctl : hyprland ? QStandardPaths::findExecutable(QStringLiteral("hyprctl")) : QString();
+    m_roundingTimeout.setSingleShot(true);
+    m_roundingTimeout.setInterval(500);
+    connect(&m_roundingTimeout, &QTimer::timeout, &m_roundingProcess, &QProcess::kill);
+    connect(&m_roundingProcess, &QProcess::errorOccurred, this, [this] { m_roundingTimeout.stop(); });
+    connect(&m_roundingProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        m_roundingTimeout.stop();
+        const auto value = QJsonDocument::fromJson(m_roundingProcess.readAllStandardOutput()).object().value(QStringLiteral("int"));
+        if (code == 0 && status == QProcess::NormalExit && value.isDouble() && value.toInt(-1) >= 0
+            && value.toInt() != m_radius) {
+            m_radius = value.toInt();
+            emit changed();
+        }
+        if (m_roundingAgain) {
+            m_roundingAgain = false;
+            refreshRounding();
+        }
+    });
+
+    // Hyprland 在配置重载后会在事件套接字上喊一声 configreloaded（新值已生效），
+    // 那时候再问，不轮询。
+    const QString events = !hyprlandEvents.isEmpty() ? hyprlandEvents
+                         : hyprland ? qEnvironmentVariable("XDG_RUNTIME_DIR") + QStringLiteral("/hypr/")
+                                          + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE") + QStringLiteral("/.socket2.sock")
+                                    : QString();
+    connect(&m_events, &QLocalSocket::readyRead, this, [this] {
+        while (m_events.canReadLine())
+            if (m_events.readLine().startsWith("configreloaded>>"))
+                refreshRounding();
+    });
+    connect(&m_events, &QLocalSocket::connected, this, [this] {
+        refreshRounding();
+    });
+    m_reconnect.setSingleShot(true);
+    m_reconnect.setInterval(1000);
+    connect(&m_events, &QLocalSocket::disconnected, &m_reconnect, qOverload<>(&QTimer::start));
+    connect(&m_events, &QLocalSocket::errorOccurred, &m_reconnect, qOverload<>(&QTimer::start));
+    connect(&m_reconnect, &QTimer::timeout, this, [this, events] {
+        m_reconnect.setInterval(std::min(m_reconnect.interval() * 2, 60000));
+        m_events.abort();
+        m_events.connectToServer(events, QIODevice::ReadOnly);
+    });
+    if (!events.isEmpty())
+        m_events.connectToServer(events, QIODevice::ReadOnly);
+
+    // 预览用：非 Hyprland 环境（比如 macOS 开发机）也能看圆角效果。
+    bool radiusEnv = false;
+    if (const int r = qEnvironmentVariableIntValue("OMARCHY_PLUGIN_STORE_RADIUS", &radiusEnv); radiusEnv && r >= 0)
+        m_radius = r;
+    else
+        refreshRounding();
+
     reload();
+}
+
+Theme::~Theme()
+{
+    m_events.disconnect();
+    m_roundingProcess.disconnect();
+    if (m_roundingProcess.state() != QProcess::NotRunning) {
+        m_roundingProcess.kill();
+        m_roundingProcess.waitForFinished(1000);
+    }
+}
+
+void Theme::refreshRounding()
+{
+    if (m_hyprctl.isEmpty())
+        return;
+    if (m_roundingProcess.state() != QProcess::NotRunning) {
+        m_roundingAgain = true;
+        return;
+    }
+    m_roundingProcess.start(m_hyprctl, {QStringLiteral("-j"), QStringLiteral("getoption"), QStringLiteral("decoration:rounding")});
+    m_roundingTimeout.start();
+}
+
+// colors.toml 里每个 `key = "#rrggbb"`（带不带引号、带不带行尾注释都行），
+// 以及主题是亮还是暗：`mode`、旁边的 light.mode 文件，都没有就看背景亮度。
+Theme::Palette Theme::readThemeColors(const QString &path)
+{
+    Palette palette;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return palette;
+    static const QRegularExpression entry(
+        QStringLiteral(R"re(^\s*([a-z0-9_]+)\s*=\s*(["']?)(#[0-9a-fA-F]{6}|light|dark)\2\s*(#.*)?$)re"));
+    QHash<QString, QString> modes;
+    while (!file.atEnd()) {
+        const auto match = entry.match(QString::fromUtf8(file.readLine()).trimmed());
+        if (!match.hasMatch())
+            continue;
+        const QString key = match.captured(1);
+        const QString value = match.captured(3);
+        if (value.startsWith(QLatin1Char('#')))
+            palette.colors.insert(key, QColor(value));
+        else
+            modes.insert(key, value);
+    }
+    for (const QStringList &names : aliases()) {
+        for (const QString &name : names.mid(1)) {
+            if (!palette.colors.contains(names.first()) && palette.colors.contains(name))
+                palette.colors.insert(names.first(), palette.colors.value(name));
+        }
+    }
+
+    QString mode = modes.value(QStringLiteral("mode"), modes.value(QStringLiteral("theme_type")));
+    if (mode.isEmpty() && QFileInfo::exists(QFileInfo(path).absolutePath() + QStringLiteral("/light.mode")))
+        mode = QStringLiteral("light");
+    if (mode.isEmpty() && palette.colors.contains(QStringLiteral("background"))) {
+        const QColor background = palette.colors.value(QStringLiteral("background"));
+        mode = background.red() + background.green() + background.blue() > 382 ? QStringLiteral("light") : QStringLiteral("dark");
+    }
+    palette.light = mode == QLatin1String("light");
+    return palette;
+}
+
+QColor Theme::color(const QString &key) const
+{
+    if (const auto it = m_colors.constFind(key); it != m_colors.constEnd())
+        return *it;
+    return fallbackColors().value(key, fallbackColors().value(QStringLiteral("foreground")));
+}
+
+// 黑或白，取决于哪个在强调色上读得清（WCAG 相对亮度）。
+QColor Theme::accentForeground() const
+{
+    return luminance(accent()) > .179 ? QColor(QStringLiteral("black")) : QColor(QStringLiteral("white"));
+}
+
+void Theme::readTextSize()
+{
+    int size = 12; // `omarchy display text size` 的默认：12 px
+    QFile f(m_shellToml);
+    if (f.open(QIODevice::ReadOnly)) {
+        bool inFont = false;
+        static const QRegularExpression section(QStringLiteral(R"(^\s*\[([a-z0-9_-]+)\]\s*(#.*)?$)"));
+        static const QRegularExpression basesize(QStringLiteral(R"(^\s*base-size\s*=\s*([0-9]+)\s*(#.*)?$)"));
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine()).trimmed();
+            const auto sm = section.match(line);
+            if (sm.hasMatch()) {
+                inFont = sm.captured(1) == QLatin1String("font");
+                continue;
+            }
+            if (!inFont)
+                continue;
+            const auto bm = basesize.match(line);
+            if (bm.hasMatch())
+                size = bm.captured(1).toInt();
+        }
+    }
+    size = qBound(8, size, 48);
+    if (size != m_textSize) {
+        m_textSize = size;
+        emit changed();
+    }
+}
+
+void Theme::rebuildDerived()
+{
+    const QColor bg = color(QStringLiteral("background"));
+    const QColor fg = color(QStringLiteral("foreground"));
+    QColor accentColor = color(QStringLiteral("accent"));
+    if (luminance(accentColor) < 0.25 && !m_light)
+        accentColor = accentColor.lighter(160);
+    const QColor danger = color(QStringLiteral("red"));
+    const QColor ok = color(QStringLiteral("green"));
+    const QColor warn = color(QStringLiteral("yellow"));
+
+    QVariantMap m;
+    m.insert(QStringLiteral("bg"), hex(bg));
+    m.insert(QStringLiteral("bgAlt"), hex(blend(bg, fg, 0.03)));
+    m.insert(QStringLiteral("card"), hex(blend(bg, fg, 0.055)));
+    m.insert(QStringLiteral("cardHover"), hex(blend(bg, fg, 0.10)));
+    m.insert(QStringLiteral("chip"), hex(blend(bg, fg, 0.12)));
+    m.insert(QStringLiteral("border"), hex(blend(bg, fg, 0.17)));
+    m.insert(QStringLiteral("borderStrong"), hex(blend(bg, fg, 0.28)));
+    m.insert(QStringLiteral("fg"), hex(fg));
+    m.insert(QStringLiteral("fgMuted"), hex(blend(fg, bg, 0.35)));
+    m.insert(QStringLiteral("fgDim"), hex(blend(fg, bg, 0.55)));
+    m.insert(QStringLiteral("accent"), hex(accentColor));
+    m.insert(QStringLiteral("accentHover"), hex(blend(accentColor, fg, 0.18)));
+    m.insert(QStringLiteral("accentSoft"), hex(blend(bg, accentColor, 0.22)));
+    m.insert(QStringLiteral("accentText"), hex(accentForeground()));
+    m.insert(QStringLiteral("danger"), hex(danger));
+    m.insert(QStringLiteral("warn"), hex(warn));
+    m.insert(QStringLiteral("ok"), hex(ok));
+    m.insert(QStringLiteral("dangerSoft"), hex(blend(bg, danger, 0.22)));
+    m.insert(QStringLiteral("warnSoft"), hex(blend(bg, warn, 0.22)));
+    m.insert(QStringLiteral("selection"), hex(color(QStringLiteral("selection"))));
+    m.insert(QStringLiteral("muted"), hex(color(QStringLiteral("muted"))));
+    m_derived = m;
+}
+
+void Theme::watch()
+{
+    const auto paths = m_watcher.files() + m_watcher.directories();
+    if (!paths.isEmpty())
+        m_watcher.removePaths(paths);
+
+    // 换主题会替换符号链接和文件，所以连父目录一起盯着、每次变化后重新挂；
+    // 盯最近一个存在的祖先，这样之后才装 Omarchy 也不用重启。
+    QString ancestor = m_directory;
+    while (!QFileInfo::exists(ancestor) && ancestor != QLatin1String("/"))
+        ancestor = QFileInfo(ancestor).absolutePath();
+    QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
+                           m_directory + QStringLiteral("/theme"),
+                           m_directory + QStringLiteral("/theme/colors.toml"),
+                           QFileInfo(m_shellToml).absolutePath(), m_shellToml};
+    candidates.removeDuplicates();
+    candidates.removeAll(QString());
+    for (const QString &path : candidates) {
+        if (QFileInfo::exists(path) && !m_watcher.files().contains(path) && !m_watcher.directories().contains(path))
+            m_watcher.addPath(path);
+    }
 }
 
 void Theme::reload()
 {
-    QMap<QString, QColor> src;
-    m_fromOmarchy = false;
-    m_name = QStringLiteral("dark");
+    watch();
 
-    const QString dir = QDir::homePath() + QStringLiteral("/.config/omarchy/current/theme");
-    QFile f(dir + QStringLiteral("/colors.toml"));
-    if (f.open(QIODevice::ReadOnly)) {
-        const QString text = QString::fromUtf8(f.readAll());
-        static const QRegularExpression re(QStringLiteral("^\\s*([A-Za-z0-9_]+)\\s*=\\s*[\"']?(#[0-9A-Fa-f]{3,8})[\"']?"));
-        for (const QString &line : text.split(QLatin1Char('\n'))) {
-            if (line.trimmed().startsWith(QLatin1Char('#')))
-                continue;
-            const auto m = re.match(line);
-            if (!m.hasMatch())
-                continue;
-            const QColor c(m.captured(2));
-            if (c.isValid())
-                src.insert(m.captured(1), c);
-        }
-        if (!src.isEmpty()) {
-            m_fromOmarchy = true;
-            const QFileInfo link(dir);
-            if (link.isSymLink())
-                m_name = QFileInfo(link.symLinkTarget()).fileName();
-        }
+    const Palette palette = readThemeColors(m_directory + QStringLiteral("/theme/colors.toml"));
+    const bool fromOmarchy = !palette.colors.isEmpty();
+    const bool light = fromOmarchy ? palette.light : false;
+
+    QString themeName = QStringLiteral("dark");
+    if (fromOmarchy) {
+        const QFileInfo link(m_directory + QStringLiteral("/theme"));
+        if (link.isSymLink())
+            themeName = QFileInfo(link.symLinkTarget()).fileName();
+        else
+            themeName = QStringLiteral("custom");
     }
 
-    m_colors = makeColors(src);
-    emit changed();
+    const bool colorsChanged = palette.colors != m_colors || light != m_light || fromOmarchy != m_fromOmarchy
+        || themeName != m_name;
+    m_fromOmarchy = fromOmarchy;
+    m_light = light;
+    m_name = themeName;
+    m_colors = palette.colors;
+    rebuildDerived();
+    readTextSize();
+    if (colorsChanged)
+        emit changed();
 }

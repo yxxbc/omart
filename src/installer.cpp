@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QtConcurrent>
 
+#include <memory>
+
 namespace {
 const int kLogLimit = 60000;
 }
@@ -74,41 +76,63 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
 
     setBusy(id, kind);
     appendLog(QStringLiteral("$ omarchy %1").arg(args.join(QLatin1Char(' '))));
+    m_cliBuf.clear();
+    m_cliTail.clear();
 
     auto *p = new QProcess(this);
     m_proc = p;
     p->setProcessChannelMode(QProcess::MergedChannels);
-    connect(p, &QProcess::readyReadStandardOutput, this, [this, p]() {
-        const QString text = QString::fromUtf8(p->readAllStandardOutput());
-        for (const QString &line : text.split(QLatin1Char('\n'))) {
-            if (!line.trimmed().isEmpty())
-                appendLog(line);
-        }
-    });
-    connect(p, &QProcess::errorOccurred, this, [this, p, id](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            appendLog(QStringLiteral("无法启动 omarchy: %1").arg(p->errorString()));
-        }
-    });
-    connect(p, &QProcess::finished, this, [this, p, id](int code, QProcess::ExitStatus status) {
-        const QString tail = QString::fromUtf8(p->readAllStandardOutput()).trimmed();
-        if (!tail.isEmpty())
-            appendLog(tail);
+
+    // 收尾只做一次（FailedToStart 与 finished 在 Qt 里互斥，仍用共享标记兜底）：
+    // 把没换行的尾巴冲刷成最后一行、清 busy、发 finished。
+    auto finalized = std::make_shared<bool>(false);
+    auto finishOnce = [this, p, id, finalized](bool ok, const QString &detail) {
+        if (*finalized)
+            return;
+        *finalized = true;
+        const QString rest = QString::fromUtf8(m_cliBuf).trimmed();
+        m_cliBuf.clear();
+        if (!rest.isEmpty())
+            appendLog(rest);
+        p->disconnect(this);
+        if (m_proc == p)
+            m_proc = nullptr;
         p->deleteLater();
-        m_proc = nullptr;
         setBusy({}, {});
-        const bool ok = status == QProcess::NormalExit && code == 0;
-        QString message;
-        if (ok) {
-            message = QStringLiteral("完成");
-        } else {
-            message = tail.isEmpty() ? QStringLiteral("退出码 %1").arg(code) : tail;
-        }
+        const QString message = ok ? QStringLiteral("完成") : detail;
         appendLog(ok ? QStringLiteral("✓ 完成") : QStringLiteral("✗ 失败: %1").arg(message));
         emit finished(id, ok, message);
+    };
+
+    // 按行切分流式输出：只有碰到换行的才算一整行，半行先攒在 m_cliBuf 里，
+    // 避免一次 readAll 把一行拆成两条日志（或重复）。
+    connect(p, &QProcess::readyReadStandardOutput, this, [this, p]() {
+        m_cliBuf += p->readAllStandardOutput();
+        drainCliLines();
+    });
+    connect(p, &QProcess::errorOccurred, this, [p, finishOnce](QProcess::ProcessError e) {
+        // 启动失败时不会发 finished：在这里清 busy，否则 UI 永远卡在“安装中”
+        if (e == QProcess::FailedToStart)
+            finishOnce(false, QStringLiteral("无法启动 omarchy: %1").arg(p->errorString()));
+    });
+    connect(p, &QProcess::finished, this, [this, p, finishOnce](int code, QProcess::ExitStatus status) {
+        m_cliBuf += p->readAllStandardOutput();
+        drainCliLines();   // 剩下的完整行写进日志；最后那个半行由 finishOnce 冲刷。
+        const QString pending = QString::fromUtf8(m_cliBuf).trimmed();
+        const QString tail = pending.isEmpty() ? m_cliTail : pending;
+        const bool ok = status == QProcess::NormalExit && code == 0;
+        if (ok) {
+            finishOnce(true, QString());
+            return;
+        }
+        const QString why = status == QProcess::CrashExit
+            ? QStringLiteral("进程被终止或崩溃")
+            : (tail.isEmpty() ? QStringLiteral("退出码 %1").arg(code) : tail);
+        finishOnce(false, why);
     });
 
     // Generous guard: a git clone of a big plugin repo can take a while.
+    // （kill 后 finished 会带着 CrashExit 进来，正常走收尾清 busy 并冲刷尾巴。）
     QTimer::singleShot(300000, p, [this, p]() {
         if (p->state() != QProcess::NotRunning) {
             appendLog(QStringLiteral("超时，已终止"));
@@ -119,14 +143,36 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
     p->start(QStringLiteral("omarchy"), args);
 }
 
+void Installer::drainCliLines()
+{
+    int nl = m_cliBuf.indexOf('\n');
+    while (nl >= 0) {
+        const QString line = QString::fromUtf8(m_cliBuf.left(nl)).trimmed();
+        m_cliBuf.remove(0, nl + 1);
+        if (!line.isEmpty()) {
+            appendLog(line);
+            m_cliTail = line;
+        }
+        nl = m_cliBuf.indexOf('\n');
+    }
+}
+
 void Installer::installLegacy(const QString &id, const QString &url)
 {
-    if (url.isEmpty()) {
+    const QString u = url.trimmed();
+    if (u.isEmpty()) {
         emit finished(id, false, QStringLiteral("该插件没有可用的安装地址（Manual setup）"));
         return;
     }
+    // 早于 CLI 拦住非 git 地址（omarchy-git-url-check 也会拒，这里先给清楚的提示）
+    const bool allowed = u.startsWith(QStringLiteral("http://")) || u.startsWith(QStringLiteral("https://"))
+        || u.startsWith(QStringLiteral("ssh://")) || u.startsWith(QStringLiteral("git@"));
+    if (!allowed) {
+        emit finished(id, false, QStringLiteral("不支持的安装地址: %1").arg(u));
+        return;
+    }
     runCli(id, QStringLiteral("install"),
-           {QStringLiteral("plugin"), QStringLiteral("add"), url, QStringLiteral("--enable"), QStringLiteral("--yes")});
+           {QStringLiteral("plugin"), QStringLiteral("add"), u, QStringLiteral("--enable"), QStringLiteral("--yes")});
 }
 
 void Installer::installRegistry(const QString &publisher, const QString &name, const QString &version,

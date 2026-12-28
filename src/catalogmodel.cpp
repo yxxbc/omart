@@ -1,16 +1,13 @@
 #include "catalogmodel.h"
-#include "catalogparser.h"
 #include "rss.h"
 #include "http.h"
 
-#include <QDate>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QFutureWatcher>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QMap>
-#include <QMetaObject>
+#include <QTimer>
 #include <QUrl>
 #include <cstdio>
 #include <QtConcurrent>
@@ -20,13 +17,59 @@ namespace {
 const QString kCatalogUrl = QStringLiteral("https://plugins.omarchy.org/catalog.json");
 const QString kSiteBase = QStringLiteral("https://plugins.omarchy.org/");
 
+// meta.built_at 是助手写库时的 now_s()（秒数，也兼容毫秒时间戳或 ISO 时间）；
+// 统一成旧的 "MM-dd HH:mm" 本地时间。
+QString formatBuiltAt(const QString &s)
+{
+    bool ok = false;
+    const qint64 n = s.toLongLong(&ok);
+    QDateTime dt;
+    if (ok && n > 100000000000LL)
+        dt = QDateTime::fromMSecsSinceEpoch(n);
+    else if (ok && n > 100000000LL)
+        dt = QDateTime::fromSecsSinceEpoch(n);
+    else
+        dt = QDateTime::fromString(s, Qt::ISODate);
+    if (!dt.isValid())
+        dt = QDateTime::currentDateTime();
+    return dt.toLocalTime().toString(QStringLiteral("MM-dd HH:mm"));
+}
+
 } // namespace
 
 CatalogModel::CatalogModel(Http *http, QObject *parent)
     : QAbstractListModel(parent), m_http(http)
 {
     connect(m_http, &Http::got, this, &CatalogModel::onGot);
+    connect(m_http, &Http::notModified, this, &CatalogModel::onNotModified);
     connect(m_http, &Http::failed, this, &CatalogModel::onFailed);
+    // 助手重启后它的运行期 installed 集合是空的：标记为脏，下次查询前重新同步。
+    connect(&m_helper, &CatalogHelper::restarted, this, [this]() { m_installedDirty = true; });
+
+    // 有磁盘索引就立刻可用：起 serve → meta + 分面 → 当前筛选第一块（顺便拿到匹配数）。
+    // 没有索引（首次运行、版本升级或文件损坏）就等 reload() 走首次构建。
+    QElapsedTimer t;
+    t.start();
+    if (m_helper.dbExists() && m_helper.ensureServe()) {
+        if (applyFromHelper()) {
+            m_lastOpenMs = int(t.elapsed());
+            rebuild();
+            m_readyAtMs = traceElapsedMs();
+            // QML 在 engine.load 时才连上信号；已有索引时启动后没有别的 countChanged，
+            // 这里排队补发一次，让 --row N 的自动打开详情等逻辑照旧工作。
+            QTimer::singleShot(0, this, [this]() { emit countChanged(); });
+        } else {
+            // 索引版本不对/损坏/为空：已删库，交给 reload() 的首次构建路径。
+            m_lastOpenMs = int(t.elapsed());
+        }
+    } else {
+        m_lastOpenMs = int(t.elapsed());
+    }
+}
+
+CatalogModel::~CatalogModel()
+{
+    m_helper.stopServe();
 }
 
 QHash<int, QByteArray> CatalogModel::roleNames() const
@@ -59,14 +102,55 @@ QHash<int, QByteArray> CatalogModel::roleNames() const
 
 int CatalogModel::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : m_visible.size();
+    return parent.isValid() ? 0 : m_count;
+}
+
+const CatalogEntry *CatalogModel::rowEntry(int row) const
+{
+    if (row < 0 || row >= m_count)
+        return nullptr;
+    const int blockIdx = row / kBlockSize;
+    auto it = m_blocks.find(blockIdx);
+    if (it == m_blocks.end()) {
+        // 该块还没缓存：向助手要一块（offset 对齐到 kBlockSize 的整数倍）。
+        syncInstalledToHelper();
+        const CatalogHelper::QueryResult q = m_helper.query(m_search.trimmed(), m_sort, m_category,
+                                                            m_kind, m_onlyInstalled, blockIdx * kBlockSize, kBlockSize);
+        if (!q.ok || q.rows.isEmpty())
+            return nullptr;
+        if (m_blocks.size() >= kMaxBlocks) {
+            // LRU：淘汰最久没碰过的一块，缓存始终只有几块。
+            int oldest = -1;
+            quint64 oldestStamp = ~quint64(0);
+            for (auto bit = m_blocks.constBegin(); bit != m_blocks.constEnd(); ++bit) {
+                if (bit.value().stamp < oldestStamp) {
+                    oldestStamp = bit.value().stamp;
+                    oldest = bit.key();
+                }
+            }
+            if (oldest >= 0)
+                m_blocks.remove(oldest);
+        }
+        RowBlock block;
+        block.rows = q.rows;
+        block.stamp = ++m_blockStamp;
+        it = m_blocks.insert(blockIdx, block);
+    }
+    it->stamp = ++m_blockStamp;
+    const int off = row - blockIdx * kBlockSize;
+    if (off < 0 || off >= it->rows.size())
+        return nullptr;
+    return &it->rows.at(off);
 }
 
 QVariant CatalogModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_visible.size())
+    if (!index.isValid())
         return {};
-    const CatalogEntry &e = m_all.at(m_visible.at(index.row()));
+    const CatalogEntry *ep = rowEntry(index.row());
+    if (!ep)
+        return {};
+    const CatalogEntry &e = *ep;
     switch (role) {
     case IdRole: return e.id;
     case SlugRole: return e.slug;
@@ -99,9 +183,10 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
 QVariantMap CatalogModel::get(int row) const
 {
     QVariantMap m;
-    if (row < 0 || row >= m_visible.size())
+    const CatalogEntry *ep = rowEntry(row);
+    if (!ep)
         return m;
-    const CatalogEntry &e = m_all.at(m_visible.at(row));
+    const CatalogEntry &e = *ep;
     m.insert("id", e.id);
     m.insert("slug", e.slug);
     m.insert("name", e.name);
@@ -131,59 +216,181 @@ QVariantMap CatalogModel::get(int row) const
     return m;
 }
 
+void CatalogModel::syncInstalledToHelper() const
+{
+    if (!m_installedDirty || !m_helper.isServing())
+        return;
+    QStringList ids;
+    ids.reserve(m_installed.size());
+    for (const QString &id : m_installed)
+        ids << id;
+    if (m_helper.setInstalled(ids))
+        m_installedDirty = false;
+}
+
+bool CatalogModel::applyFromHelper()
+{
+    const CatalogHelper::Meta meta = m_helper.meta();
+    m_total = (meta.ok && meta.schema == QLatin1String("1")) ? meta.count : 0;
+    if (m_total <= 0) {
+        // 坏库/旧版本库：删掉，让 reload() 走首次拉取+建库路径。
+        m_helper.stopServe();
+        QFile::remove(dbPath());
+        m_etag.clear();
+        m_updatedText.clear();
+        m_categories.clear();
+        m_kinds.clear();
+        return false;
+    }
+    m_etag = meta.etag;
+    m_updatedText = formatBuiltAt(meta.builtAt);
+    const CatalogHelper::Facets fc = m_helper.facets();
+    if (fc.ok) {
+        m_categories = fc.categories;
+        m_kinds = fc.kinds;
+        if (fc.total > 0)
+            m_total = fc.total;
+    }
+    return true;
+}
+
 void CatalogModel::reload()
 {
-    if (m_loading)
+    if (m_loading || m_revalidating)
         return;
-    m_loading = true;
-    m_error.clear();
-    emit loadingChanged();
-    emit errorChanged();
-    m_http->getJsonStale(kCatalogUrl, QStringLiteral("catalog"));
+    const bool haveData = m_total > 0;
+    m_revalidating = true;
+    if (!m_error.isEmpty()) {
+        m_error.clear();
+        emit errorChanged();
+    }
+    if (!haveData) {
+        m_loading = true;
+        emit loadingChanged();
+    }
+    // 有索引时带上 meta 里的 ETag 做条件请求：304 什么都不用做；200 才重建索引。
+    m_http->getJsonConditional(kCatalogUrl, QStringLiteral("catalog"), m_etag);
 }
 
 void CatalogModel::onGot(const QString &tag, const QByteArray &body)
 {
     if (tag != QLatin1String("catalog"))
         return;
-
-    auto *watcher = new QFutureWatcher<QVector<CatalogEntry>>(this);
-    auto *parseTimer = new QElapsedTimer();
-    parseTimer->start();
-    connect(watcher, &QFutureWatcher<QVector<CatalogEntry>>::finished, this, [this, watcher, parseTimer]() {
-        m_lastParseMs = int(parseTimer->elapsed());
-        delete parseTimer;
-        const QVector<CatalogEntry> entries = watcher->result();
-        watcher->deleteLater();
-        m_loading = false;
+    m_revalidating = false;
+    if (!m_loading) {
+        m_loading = true;
         emit loadingChanged();
+    }
+
+    const QString etag = m_http->lastEtag(kCatalogUrl);
+    const QString jsonPath = CatalogHelper::jsonTempPath();
+    const QString dbPath = CatalogHelper::dbPath();
+
+    auto *watcher = new QFutureWatcher<CatalogHelper::IndexResult>(this);
+    connect(watcher, &QFutureWatcher<CatalogHelper::IndexResult>::finished, this, [this, watcher, etag]() {
+        const CatalogHelper::IndexResult r = watcher->result();
+        watcher->deleteLater();
+        if (!r.ok) {
+            m_loading = false;
+            emit loadingChanged();
+            // 已有索引数据时静默保留旧数据；完全没有数据才报错。
+            if (m_total == 0) {
+                m_error = r.error.isEmpty() ? QStringLiteral("目录为空或解析失败")
+                                            : QStringLiteral("目录索引构建失败: %1").arg(r.error);
+                emit errorChanged();
+            }
+            emit finished();
+            return;
+        }
+        m_lastIndexMs = r.wallMs;
+        m_lastIndexReportedMs = r.tookMs;
         if (qEnvironmentVariableIsSet("OPS_TRACE_RSS"))
-            fprintf(stderr, "[rss] after parse: %.1f MB\n", processRssMb());
-        if (entries.isEmpty()) {
-            m_error = QStringLiteral("目录为空或解析失败");
+            fprintf(stderr, "[rss] after index build: %.1f MB\n", processRssMb());
+
+        // 新库已原子替换：重启 serve（旧进程还拿着旧文件），重读 meta / 分面 / 第一块。
+        QElapsedTimer ot;
+        ot.start();
+        m_etag = etag;
+        m_helper.stopServe();
+        if (!m_helper.ensureServe()) {
+            m_lastOpenMs = int(ot.elapsed());
+            m_loading = false;
+            emit loadingChanged();
+            if (m_total == 0) {
+                m_error = QStringLiteral("目录索引打不开");
+                emit errorChanged();
+            }
+            emit finished();
+            return;
+        }
+        if (!applyFromHelper()) {
+            m_lastOpenMs = int(ot.elapsed());
+            m_loading = false;
+            emit loadingChanged();
+            m_error = QStringLiteral("目录索引无效");
             emit errorChanged();
             emit finished();
             return;
         }
-        ingest(entries);
-        if (qEnvironmentVariableIsSet("OPS_TRACE_RSS"))
-            fprintf(stderr, "[rss] after ingest: %.1f MB\n", processRssMb());
-        m_updatedText = QDateTime::currentDateTime().toString(QStringLiteral("MM-dd HH:mm"));
+        m_lastOpenMs = int(ot.elapsed());
+        m_installedDirty = true; // 新 serve 的已装集合是空的，rebuild 前会同步
+        rebuild();
+        if (m_readyAtMs < 0)
+            m_readyAtMs = traceElapsedMs();
+        m_loading = false;
+        emit loadingChanged();
+        emit facetsChanged();
         emit loadedChanged();
         emit finished();
     });
-    // Parsing 17 MB of JSON off the UI thread.
-    watcher->setFuture(QtConcurrent::run([body]() {
-        QVector<CatalogEntry> entries;
-        parseCatalogJson(body, entries);
-        return entries;
+    // 写临时 JSON + 跑 ops-catalog index 全在 worker 线程（17 MB 正文不进界面线程）。
+    watcher->setFuture(QtConcurrent::run([body, jsonPath, dbPath, etag]() {
+        QElapsedTimer t;
+        t.start();
+        CatalogHelper::IndexResult r;
+        QDir().mkpath(QFileInfo(dbPath).absolutePath());
+        {
+            QFile f(jsonPath);
+            if (!f.open(QIODevice::WriteOnly)) {
+                r.error = QStringLiteral("无法写临时文件: %1").arg(jsonPath);
+                return r;
+            }
+            f.write(body);
+            f.close();
+        }
+        r = CatalogHelper::indexFile(jsonPath, dbPath, etag);
+        QFile::remove(jsonPath);
+        r.wallMs = int(t.elapsed());
+        return r;
     }));
+}
+
+void CatalogModel::onNotModified(const QString &tag)
+{
+    if (tag != QLatin1String("catalog"))
+        return;
+    m_revalidating = false;
+    if (m_loading) {
+        m_loading = false;
+        emit loadingChanged();
+    }
+    emit finished();
 }
 
 void CatalogModel::onFailed(const QString &tag, const QString &error)
 {
     if (tag != QLatin1String("catalog"))
         return;
+    m_revalidating = false;
+    if (m_total > 0) {
+        // 有索引数据时网络失败不影响浏览：静默保留。
+        if (m_loading) {
+            m_loading = false;
+            emit loadingChanged();
+        }
+        emit finished();
+        return;
+    }
     m_loading = false;
     m_error = QStringLiteral("目录加载失败: %1").arg(error);
     emit loadingChanged();
@@ -191,125 +398,40 @@ void CatalogModel::onFailed(const QString &tag, const QString &error)
     emit finished();
 }
 
-void CatalogModel::ingest(const QVector<CatalogEntry> &entries)
-{
-    m_all = entries;
-
-    QMap<QString, int> cats, kinds;
-    for (const CatalogEntry &e : m_all) {
-        if (!e.category.isEmpty())
-            cats[e.category]++;
-        if (!e.kind.isEmpty())
-            kinds[e.kind]++;
-    }
-    m_categories.clear();
-    {
-        QVector<QPair<int, QString>> order;
-        for (auto it = cats.cbegin(); it != cats.cend(); ++it)
-            order.push_back({it.value(), it.key()});
-        std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
-            return a.first != b.first ? a.first > b.first : a.second < b.second;
-        });
-        for (const auto &p : order) {
-            QVariantMap m;
-            m.insert("value", p.second);
-            m.insert("count", p.first);
-            m_categories.append(m);
-        }
-    }
-    m_kinds.clear();
-    {
-        QVector<QPair<int, QString>> order;
-        for (auto it = kinds.cbegin(); it != kinds.cend(); ++it)
-            order.push_back({it.value(), it.key()});
-        std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
-            return a.first != b.first ? a.first > b.first : a.second < b.second;
-        });
-        for (const auto &p : order) {
-            QVariantMap m;
-            m.insert("value", p.second);
-            m.insert("count", p.first);
-            m_kinds.append(m);
-        }
-    }
-    rebuild();
-    emit facetsChanged();
-    emit countChanged();
-}
-
 void CatalogModel::rebuild()
 {
     QElapsedTimer rt;
     rt.start();
-    const QString q = m_search.trimmed().toLower();
-    QVector<int> vis;
-    vis.reserve(m_all.size());
+    m_blocks.clear();
 
-    for (int i = 0; i < m_all.size(); ++i) {
-        const CatalogEntry &e = m_all.at(i);
-        if (!m_category.isEmpty() && e.category != m_category)
-            continue;
-        if (!m_kind.isEmpty() && e.kind != m_kind)
-            continue;
-        if (m_onlyInstalled && !m_installed.contains(e.id))
-            continue;
-        if (!q.isEmpty() && !e.haystack.contains(q))
-            continue;
-        vis.push_back(i);
-    }
-
-    auto score = [&q](const CatalogEntry &e) {
-        if (q.isEmpty())
-            return e.stars;
-        int s = 0;
-        if (e.lowerName.startsWith(q))
-            s = 4;
-        else if (e.lowerName.contains(q))
-            s = 3;
-        else if (e.id.contains(q, Qt::CaseInsensitive))
-            s = 2;
-        else if (e.author.contains(q, Qt::CaseInsensitive))
-            s = 1;
-        return s * 1000 + qMin(e.stars, 999);
-    };
-
-    // Score each match once instead of inside every comparison.
-    QVector<int> keys(m_all.size());
-    if (m_sort == QLatin1String("relevance") || m_sort.isEmpty()) {
-        for (int idx : vis)
-            keys[idx] = score(m_all.at(idx));
-    }
-
-    const QString sort = m_sort;
-    std::sort(vis.begin(), vis.end(), [this, sort, &keys](int ia, int ib) {
-        const CatalogEntry &a = m_all.at(ia);
-        const CatalogEntry &b = m_all.at(ib);
-        if (sort == QLatin1String("stars")) {
-            if (a.stars != b.stars)
-                return a.stars > b.stars;
-        } else if (sort == QLatin1String("newest")) {
-            if (a.addedMs != b.addedMs)
-                return a.addedMs > b.addedMs;
-        } else if (sort == QLatin1String("updated")) {
-            if (a.updatedMs != b.updatedMs)
-                return a.updatedMs > b.updatedMs;
-        } else if (sort == QLatin1String("name")) {
-            const int c = a.lowerName.compare(b.lowerName);
-            if (c != 0)
-                return c < 0;
-        } else {
-            if (keys.at(ia) != keys.at(ib))
-                return keys.at(ia) > keys.at(ib);
+    int count = 0;
+    int queryMs = 0;
+    QVector<CatalogEntry> firstBlock;
+    if (m_helper.ensureServe()) {
+        syncInstalledToHelper();
+        QElapsedTimer qt;
+        qt.start();
+        // 一次 query 同时拿到匹配总数 + 第一块行（原来分开的 COUNT 和首页查询）。
+        const CatalogHelper::QueryResult q = m_helper.query(m_search.trimmed(), m_sort, m_category,
+                                                            m_kind, m_onlyInstalled, 0, kBlockSize);
+        queryMs = int(qt.elapsed());
+        if (q.ok) {
+            count = q.total;
+            firstBlock = q.rows;
         }
-        const int c = a.lowerName.compare(b.lowerName);
-        if (c != 0)
-            return c < 0;
-        return a.id < b.id;
-    });
+    }
 
     beginResetModel();
-    m_visible = vis;
+    m_count = count;
+    if (!firstBlock.isEmpty()) {
+        RowBlock block;
+        block.rows = firstBlock;
+        block.stamp = ++m_blockStamp;
+        m_blocks.insert(0, block);
+    }
     endResetModel();
+
+    m_lastQueryMs = queryMs;
     m_lastRebuildMs = int(rt.elapsed());
     emit countChanged();
 }
@@ -319,8 +441,10 @@ void CatalogModel::setInstalled(const QSet<QString> &ids)
     if (ids == m_installed)
         return;
     m_installed = ids;
-    if (!m_visible.isEmpty())
-        emit dataChanged(index(0), index(m_visible.size() - 1), {InstalledRole});
+    m_installedDirty = true;
+    syncInstalledToHelper();
+    if (m_count > 0)
+        emit dataChanged(index(0), index(m_count - 1), {InstalledRole});
     if (m_onlyInstalled)
         rebuild();
 }

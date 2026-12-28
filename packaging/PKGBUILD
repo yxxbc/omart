@@ -8,7 +8,7 @@ arch=('any')
 url="https://github.com/yxxbc/omarchy-plugin-store"
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-imageformats' 'libsodium')
-makedepends=('git' 'qt6-base' 'qt6-declarative')
+makedepends=('git' 'qt6-base' 'qt6-declarative' 'gcc')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 source=("git+https://github.com/yxxbc/omarchy-plugin-store.git")
@@ -27,7 +27,8 @@ build() {
 
 package() {
   cd "$_pkgname"
-  install -Dm755 omarchy-plugin-store "$pkgdir/usr/bin/omarchy-plugin-store"
+  # 应用 + SQLite 目录索引助手 ops-catalog（qmake 的 INSTALLS 一起装到 /usr/bin）
+  make INSTALL_ROOT="$pkgdir" install
   install -Dm644 packaging/omarchy-plugin-store.desktop "$pkgdir/usr/share/applications/omarchy-plugin-store.desktop"
   install -Dm644 packaging/omarchy-plugin-store.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omarchy-plugin-store.svg"
 }

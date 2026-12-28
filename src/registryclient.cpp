@@ -17,8 +17,59 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QVersionNumber>
 
 namespace {
+
+// 公钥固定文件的路径：按注册表主机名分开存，staging（plugins-2）和正式（plugins）
+// 各自固定自己的密钥，不会因为换基址而互相拒绝。
+QString signingKeyPinPath(const QString &base)
+{
+    QString host = QUrl(base).host();
+    if (host.isEmpty())
+        host = QStringLiteral("default");
+    QString safe;
+    safe.reserve(host.size());
+    for (const QChar c : host) {
+        if (c.isLetterOrNumber() || c == QLatin1Char('.') || c == QLatin1Char('-'))
+            safe += c;
+        else
+            safe += QLatin1Char('_');
+    }
+    return RegistryClient::stateDir() + QStringLiteral("/signing-key-") + safe + QStringLiteral(".pub");
+}
+
+// 版本排序用的解析：返回解析出的 QVersionNumber，后缀（预发布标签）单独取出；
+// 解析失败时返回 null（isNull() 为 true）。
+QVersionNumber parseVersion(const QString &vers, QString *suffix)
+{
+    qsizetype suffixIndex = 0;
+    const QVersionNumber num = QVersionNumber::fromString(QStringView(vers), &suffixIndex);
+    if (suffix)
+        *suffix = num.isNull() ? QString() : vers.mid(suffixIndex);
+    return num;
+}
+
+// true 表示 candidate 比 best 更新。两边都解析不了时退回索引顺序（不替换）。
+bool versionIsNewer(const QString &candidate, const QString &best)
+{
+    QString candSuffix, bestSuffix;
+    const QVersionNumber cand = parseVersion(candidate, &candSuffix);
+    const QVersionNumber cur = parseVersion(best, &bestSuffix);
+    if (cand.isNull() || cur.isNull())
+        return false;
+    const int c = QVersionNumber::compare(cand, cur);
+    if (c != 0)
+        return c > 0;
+    // 同一版本号：正式版（无后缀）高于预发布；两边都有后缀则按字符串比。
+    if (candSuffix == bestSuffix)
+        return false;
+    if (candSuffix.isEmpty())
+        return true;
+    if (bestSuffix.isEmpty())
+        return false;
+    return candSuffix > bestSuffix;
+}
 
 bool runProcess(const QString &program, const QStringList &args, QByteArray *out = nullptr, int timeoutMs = 60000)
 {
@@ -70,7 +121,14 @@ bool scanTarEntries(const QString &tarPath, QString &err)
         const QString name = QString::fromUtf8(raw).trimmed();
         if (name.isEmpty())
             continue;
-        if (name.startsWith(QLatin1Char('/')) || name.contains(QStringLiteral(".."))) {
+        // 拒绝绝对路径与任何 ".." 路径分量（"a..b" 这样的普通文件名不受影响）
+        bool unsafe = name.startsWith(QLatin1Char('/'));
+        const QStringList segments = name.split(QLatin1Char('/'));
+        for (const QString &seg : segments) {
+            if (seg == QLatin1String(".."))
+                unsafe = true;
+        }
+        if (unsafe) {
             err = QStringLiteral("压缩包含有不安全路径: %1").arg(name);
             return false;
         }
@@ -263,7 +321,7 @@ bool RegistryClient::ensureTrustedKey(QByteArray &key, QString &err)
         return true;
     }
 
-    const QString keyFile = stateDir() + QStringLiteral("/signing-key.pub");
+    const QString keyFile = signingKeyPinPath(baseUrl());
     QFile f(keyFile);
     if (f.open(QIODevice::ReadOnly)) {
         const QByteArray raw = Verifier::fromBase64(QString::fromLatin1(f.readAll()));
@@ -340,8 +398,15 @@ bool RegistryClient::fetchSigned(const QUrl &url, QByteArray &out, QString &err)
         }
 
         // Expiry: a signed file past expires_at means the mirror is stale or
-        // the clock is wrong. Treat it as untrusted.
-        if (expiresAt.isValid()) {
+        // the clock is wrong. Treat it as untrusted. 签名文件没有有效 expires_at
+        // 也一律拒绝（fail closed），否则缺字段就能绕过过期检查。
+        if (expiresAt.timeSpec() != Qt::UTC)
+            expiresAt = expiresAt.toUTC();
+        if (!expiresAt.isValid()) {
+            err = QStringLiteral("%1 缺少有效的 expires_at，已拒绝").arg(url.fileName());
+            return false;
+        }
+        {
             const QDateTime now = QDateTime::currentDateTimeUtc();
             if (now > expiresAt) {
                 err = QStringLiteral("%1 已过期（expires_at %2），已拒绝")
@@ -444,11 +509,20 @@ bool RegistryClient::revocationsAllow(const Config &cfg, const QString &slug, co
         err = QStringLiteral("吊销列表校验失败，已拒绝安装: %1").arg(err);
         return false;
     }
-    const QJsonObject o = QJsonDocument::fromJson(raw).object();
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
+    if (!doc.isObject() || !doc.object().value(QStringLiteral("revocations")).isArray()) {
+        // 签名正确但内容不是预期的吊销列表：同样 fail closed
+        err = QStringLiteral("吊销列表格式不正确，已拒绝安装");
+        return false;
+    }
+    const QJsonObject o = doc.object();
     for (const QJsonValue &rv : o.value(QStringLiteral("revocations")).toArray()) {
         const QJsonObject r = rv.toObject();
         const QString plugin = r.value(QStringLiteral("plugin")).toString();
-        const QString version = r.value(QStringLiteral("version")).toString();
+        QString version = r.value(QStringLiteral("version")).toString();
+        if (version.isEmpty())
+            version = r.value(QStringLiteral("vers")).toString();
         QString dotted = slug;
         dotted.replace(QLatin1Char('/'), QLatin1Char('.'));
         const bool matchesPlugin = plugin == slug || plugin == dotted;
@@ -498,6 +572,20 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
         err = QStringLiteral("未找到 omarchy 命令：只能在 Omarchy (Arch Linux) 上安装");
         return false;
     }
+    // publisher/name 会拼进 URL 和落盘路径，只接受注册表用的 slug 字符
+    const auto slugOk = [](const QString &s) {
+        if (s.isEmpty() || s == QLatin1String("."))
+            return false;
+        for (const QChar c : s) {
+            if (!(c.isLetterOrNumber() || c == QLatin1Char('-') || c == QLatin1Char('_') || c == QLatin1Char('.')))
+                return false;
+        }
+        return true;
+    };
+    if (!slugOk(publisher) || !slugOk(name)) {
+        err = QStringLiteral("非法的插件名: %1/%2").arg(publisher, name);
+        return false;
+    }
 
     Config cfg;
     if (!loadConfig(cfg, err))
@@ -509,11 +597,17 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
 
     Version chosen;
     if (version.isEmpty()) {
+        // 未指定版本：在所有未撤回的版本里选最高版本（QVersionNumber）。
+        // 任一边解析不了就退回索引顺序（保持先出现的那个）。
         for (const Version &v : versions) {
-            if (!v.yanked) {
+            if (v.yanked)
+                continue;
+            if (chosen.vers.isEmpty() || versionIsNewer(v.vers, chosen.vers))
                 chosen = v;
-                break;
-            }
+        }
+        if (chosen.vers.isEmpty()) {
+            err = QStringLiteral("没有可安装的版本（全部已撤回）");
+            return false;
         }
     } else {
         for (const Version &v : versions) {
@@ -522,10 +616,10 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
                 break;
             }
         }
-    }
-    if (chosen.vers.isEmpty()) {
-        err = QStringLiteral("找不到可安装的版本");
-        return false;
+        if (chosen.vers.isEmpty()) {
+            err = QStringLiteral("索引中没有版本 %1").arg(version);
+            return false;
+        }
     }
     if (chosen.yanked) {
         err = QStringLiteral("版本 %1 已被撤回").arg(chosen.vers);
@@ -589,7 +683,18 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
         return false;
     }
 
-    QFile mf(extractDir + QStringLiteral("/manifest.json"));
+    // manifest 通常在包根目录；若整个插件包在唯一的顶层目录里（tar 常见打包方式），
+    // 则把那个目录当作插件根。
+    QString pluginRoot = extractDir;
+    if (!QFileInfo::exists(extractDir + QStringLiteral("/manifest.json"))) {
+        const QDir ex(extractDir);
+        const QStringList topDirs = ex.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
+        const QStringList topFiles = ex.entryList(QDir::Files | QDir::Hidden | QDir::System);
+        if (topDirs.size() == 1 && topFiles.isEmpty())
+            pluginRoot = extractDir + QLatin1Char('/') + topDirs.first();
+    }
+
+    QFile mf(pluginRoot + QStringLiteral("/manifest.json"));
     if (!mf.open(QIODevice::ReadOnly)) {
         err = QStringLiteral("插件缺少 manifest.json");
         return false;
@@ -608,7 +713,7 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
     }
 
     QByteArray vout;
-    if (!runProcess(QStringLiteral("omarchy"), {QStringLiteral("plugin"), QStringLiteral("validate"), extractDir}, &vout, 20000)) {
+    if (!runProcess(QStringLiteral("omarchy"), {QStringLiteral("plugin"), QStringLiteral("validate"), pluginRoot}, &vout, 20000)) {
         err = QStringLiteral("插件校验失败: %1").arg(textOf(vout));
         return false;
     }
@@ -620,7 +725,8 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
         return false;
     }
     QDir().mkpath(pluginsDir());
-    if (!copyTree(extractDir, target)) {
+    if (!copyTree(pluginRoot, target)) {
+        QDir(target).removeRecursively();   // 不留半成品目录
         err = QStringLiteral("复制到 %1 失败").arg(target);
         return false;
     }

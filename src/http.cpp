@@ -91,6 +91,81 @@ void Http::getJsonStale(const QString &url, const QString &tag)
     request(url, tag, 0, haveCache, haveCache ? cached : QByteArray());
 }
 
+void Http::getJsonConditional(const QString &url, const QString &tag, const QString &etag)
+{
+    requestConditional(url, tag, etag, 0);
+}
+
+QString Http::lastEtag(const QString &url) const
+{
+    return m_lastEtag.value(url);
+}
+
+void Http::requestConditional(const QString &url, const QString &tag, const QString &etag, int attempt)
+{
+    const QUrl u(url);
+    if (!u.isValid()) {
+        emit failed(tag, QStringLiteral("invalid URL: %1").arg(url));
+        return;
+    }
+
+    QNetworkRequest req(u);
+    req.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(20000);
+    req.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    if (!etag.isEmpty())
+        req.setRawHeader("If-None-Match", etag.toUtf8());
+
+    QNetworkReply *reply = m_nam.get(req);
+    reply->setProperty("url", url);
+    reply->setProperty("tag", tag);
+    reply->setProperty("etag", etag);
+    reply->setProperty("attempt", attempt);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const QString url = reply->property("url").toString();
+        const QString tag = reply->property("tag").toString();
+        const QString etag = reply->property("etag").toString();
+        const int attempt = reply->property("attempt").toInt();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QString errString = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QString newEtag = responseEtag(reply);
+        reply->deleteLater();
+
+        if (status == 304) {
+            if (qEnvironmentVariableIsSet("OPS_TRACE_HTTP"))
+                fprintf(stderr, "[http] 304 %s at %lld ms\n", qPrintable(tag), (long long)traceElapsedMs());
+            emit notModified(tag);
+            return;
+        }
+
+        if (status == 200 && err == QNetworkReply::NoError) {
+            // 不写 http 磁盘缓存：17 MB 正文由目录的 SQLite 索引保存。
+            if (!newEtag.isEmpty())
+                m_lastEtag.insert(url, newEtag);
+            if (qEnvironmentVariableIsSet("OPS_TRACE_HTTP"))
+                fprintf(stderr, "[http] 200 %s (%d bytes, etag %s) at %lld ms\n", qPrintable(tag), int(body.size()),
+                        qPrintable(newEtag), (long long)traceElapsedMs());
+            emit got(tag, body);
+            return;
+        }
+
+        if (attempt < 2 && status == 0 && transientError(err)) {
+            QTimer::singleShot(600 * (attempt + 1), this, [this, url, tag, etag, attempt]() {
+                requestConditional(url, tag, etag, attempt + 1);
+            });
+            return;
+        }
+
+        if (status != 0)
+            emit failed(tag, QStringLiteral("HTTP %1").arg(status));
+        else
+            emit failed(tag, errString.isEmpty() ? QStringLiteral("network error") : errString);
+    });
+}
+
 void Http::request(const QString &url, const QString &tag, int attempt, bool haveStale, const QByteArray &staleBody)
 {
     const QUrl u(url);

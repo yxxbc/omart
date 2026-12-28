@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
 
+// One plugin tile in the grid. `selected` follows the keyboard cursor
+// (GridView.currentIndex); `opened` marks the card whose detail pane is open.
 Rectangle {
     id: card
 
@@ -13,21 +15,52 @@ Rectangle {
     property string thumbnail: ""
     property string initials: ""
     property int stars: 0
+    property int downloads: 0
+    property real rating: 0
     property bool selected: false
+    property bool opened: false
     property bool busy: false
 
     signal activated()
 
     readonly property bool hovered: mouse.containsMouse
 
-    radius: 14
-    color: selected ? theme.colors.accentSoft : (hovered ? theme.colors.cardHover : theme.colors.card)
-    border.width: 1
-    border.color: selected ? theme.colors.accent : theme.colors.border
+    function compactNumber(n) {
+        if (n >= 1000000)
+            return (n / 1000000).toFixed(n >= 10000000 ? 0 : 1) + "M";
+        if (n >= 10000)
+            return (n / 1000).toFixed(n >= 100000 ? 0 : 1) + "k";
+        return String(n);
+    }
+
+    // Registry entries often have no repo stars but do have a rating and a
+    // download count, so show whichever metrics actually exist.
+    readonly property string ratingText: rating > 0 ? "★ " + rating.toFixed(1) : ""
+    readonly property string starsText: stars > 0 ? "★ " + compactNumber(stars) : ""
+    readonly property string downloadsText: downloads > 0 ? "↓ " + compactNumber(downloads) : ""
+
+    radius: theme.radius
+    color: selected ? theme.colors.accentSoft
+         : (opened ? theme.colors.card : (hovered ? theme.colors.cardHover : theme.colors.card))
+    border.width: 0
     clip: true
     opacity: installable || installed ? 1.0 : 0.62
 
     Behavior on color { ColorAnimation { duration: 110 } }
+
+    // The ring is painted on top of the content so the selection is visible even
+    // when the thumbnail fills the top of the card.
+    Rectangle {
+        anchors.fill: parent
+        z: 2
+        radius: card.radius
+        color: "transparent"
+        border.width: card.selected ? 2 : 1
+        border.color: (card.selected || card.opened) ? theme.colors.accent
+                      : (card.hovered ? theme.colors.borderStrong : theme.colors.border)
+
+        Behavior on border.color { ColorAnimation { duration: 110 } }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -55,15 +88,31 @@ Rectangle {
                 visible: !thumb.visible
                 text: card.initials.length ? card.initials : card.title.slice(0, 2).toUpperCase()
                 color: theme.colors.fgDim
-                font.pixelSize: 30
+                font.pixelSize: theme.textSize + 18
                 font.bold: true
+            }
+            // installer busy for this card
+            Rectangle {
+                visible: card.busy
+                anchors.centerIn: parent
+                width: 34
+                height: 34
+                radius: width / 2
+                color: theme.colors.bg
+                opacity: 0.86
+                Spinner {
+                    anchors.centerIn: parent
+                    running: card.busy
+                    glyphSize: theme.textSize + 6
+                    color: theme.colors.accent
+                }
             }
             Rectangle {
                 visible: card.installed
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 8
-                radius: 6
+                radius: Math.min(4, theme.radius)
                 color: theme.colors.ok
                 opacity: 0.95
                 width: installedText.implicitWidth + 14
@@ -73,7 +122,7 @@ Rectangle {
                     anchors.centerIn: parent
                     text: qsTr("已安装")
                     color: "#0b0c10"
-                    font.pixelSize: 11
+                    font.pixelSize: theme.textSize - 1
                     font.bold: true
                 }
             }
@@ -82,7 +131,7 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.margins: 8
-                radius: 6
+                radius: Math.min(4, theme.radius)
                 color: theme.colors.warn
                 opacity: 0.92
                 width: manualText.implicitWidth + 14
@@ -92,7 +141,7 @@ Rectangle {
                     anchors.centerIn: parent
                     text: qsTr("需手动安装")
                     color: "#171003"
-                    font.pixelSize: 11
+                    font.pixelSize: theme.textSize - 1
                     font.bold: true
                 }
             }
@@ -108,7 +157,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: card.title
                 color: theme.colors.fg
-                font.pixelSize: 14
+                font.pixelSize: theme.textSize + 2
                 font.bold: true
                 elide: Text.ElideRight
                 maximumLineCount: 1
@@ -118,7 +167,7 @@ Rectangle {
                 visible: card.author.length > 0
                 text: card.author
                 color: theme.colors.fgMuted
-                font.pixelSize: 11
+                font.pixelSize: theme.textSize - 1
                 elide: Text.ElideRight
             }
             Text {
@@ -126,7 +175,7 @@ Rectangle {
                 Layout.fillHeight: true
                 text: card.subtitle
                 color: theme.colors.fgMuted
-                font.pixelSize: 12
+                font.pixelSize: theme.textSize
                 wrapMode: Text.Wrap
                 elide: Text.ElideRight
                 maximumLineCount: 2
@@ -134,20 +183,33 @@ Rectangle {
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 8
+
                 Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: card.kindLabel
                     color: theme.colors.fgDim
-                    font.pixelSize: 11
+                    font.pixelSize: theme.textSize - 1
                     elide: Text.ElideRight
-                    Layout.maximumWidth: card.width - 110
                 }
-                Item { Layout.fillWidth: true }
                 Text {
-                    visible: card.stars > 0
-                    text: "★ " + card.stars
+                    visible: card.downloads > 0
+                    text: card.downloadsText
                     color: theme.colors.fgMuted
-                    font.pixelSize: 11
+                    font.pixelSize: theme.textSize - 1
+                }
+                Text {
+                    visible: card.rating > 0
+                    text: card.ratingText
+                    color: theme.colors.fgMuted
+                    font.pixelSize: theme.textSize - 1
+                }
+                Text {
+                    visible: card.rating <= 0 && card.stars > 0
+                    text: card.starsText
+                    color: theme.colors.fgMuted
+                    font.pixelSize: theme.textSize - 1
                 }
             }
         }
