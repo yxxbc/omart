@@ -110,6 +110,7 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 1
                     source: pane.image
+                    sourceSize.width: Math.round(pane.width * 2)
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     cache: true

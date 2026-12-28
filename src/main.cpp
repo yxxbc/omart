@@ -9,6 +9,9 @@
 #include <QTimer>
 
 #include <cstdio>
+#include <sys/resource.h>
+
+#include "rss.h"
 
 #include "catalogmodel.h"
 #include "http.h"
@@ -21,6 +24,9 @@
 
 int main(int argc, char *argv[])
 {
+    QElapsedTimer startup;
+    startup.start();
+
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omarchy-plugin-store"));
     app.setApplicationDisplayName(QStringLiteral("Omarchy 插件商店"));
@@ -41,6 +47,7 @@ int main(int argc, char *argv[])
     QCommandLineOption baseOpt(QStringLiteral("registry-base"), QStringLiteral("Override the registry base URL"), QStringLiteral("url"));
     QCommandLineOption installOpt(QStringLiteral("install-registry"), QStringLiteral("Signed-install publisher/name headlessly and exit"), QStringLiteral("slug"));
     QCommandLineOption installVerOpt(QStringLiteral("install-version"), QStringLiteral("Version for --install-registry (default: latest)"), QStringLiteral("version"));
+    QCommandLineOption benchOpt(QStringLiteral("bench"), QStringLiteral("Benchmark startup, catalog parse and filtering, then exit"));
     parser.addOption(shotOpt);
     parser.addOption(shotDelayOpt);
     parser.addOption(sourceOpt);
@@ -50,6 +57,7 @@ int main(int argc, char *argv[])
     parser.addOption(baseOpt);
     parser.addOption(installOpt);
     parser.addOption(installVerOpt);
+    parser.addOption(benchOpt);
     parser.process(app);
 
     if (parser.isSet(installOpt)) {
@@ -128,9 +136,69 @@ int main(int argc, char *argv[])
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [&app]() { QCoreApplication::exit(1); }, Qt::QueuedConnection);
 
-    engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
-    if (engine.rootObjects().isEmpty())
-        return 1;
+    const bool benchNoUi = parser.isSet(benchOpt) && qEnvironmentVariableIsSet("OPS_BENCH_NO_UI");
+    if (parser.isSet(benchOpt))
+        fprintf(stderr, "RSS before loading data: %.1f MB\n", processRssMb());
+
+    if (!benchNoUi) {
+        const qint64 engineStart = traceElapsedMs();
+        engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
+        if (parser.isSet(benchOpt))
+            fprintf(stderr, "engine.load: %lld ms\n", (long long)(traceElapsedMs() - engineStart));
+        if (engine.rootObjects().isEmpty())
+            return 1;
+    } else {
+        catalog.reload();
+    }
+    if (parser.isSet(benchOpt))
+        fprintf(stderr, "RSS after engine/data wiring: %.1f MB\n", processRssMb());
+
+    if (parser.isSet(benchOpt)) {
+        auto *bench = new QTimer(&app);
+        bench->setInterval(100);
+        QObject::connect(bench, &QTimer::timeout, &app, [&]() {
+            if (catalog.total() == 0)
+                return;
+            bench->stop();
+            const qint64 ready = startup.elapsed();
+            fprintf(stderr, "startup -> catalog ready: %lld ms (process clock: %lld ms, RSS at ready: %.1f MB)\n", (long long)ready, (long long)traceElapsedMs(), processRssMb());
+            fprintf(stderr, "catalog parse (worker): %d ms; first rebuild: %d ms\n",
+                    catalog.lastParseMs(), catalog.lastRebuildMs());
+
+            const QStringList queries = {QStringLiteral("weather"), QStringLiteral("bar"), QStringLiteral("ai"),
+                                         QStringLiteral("bluetooth"), QStringLiteral("system"), QStringLiteral("media"),
+                                         QStringLiteral("power"), QStringLiteral("volume"), QStringLiteral("clipboard"),
+                                         QStringLiteral("notes")};
+            QElapsedTimer ft;
+            qint64 total = 0;
+            for (const QString &q : queries) {
+                ft.restart();
+                catalog.setSearch(q);
+                total += ft.elapsed();
+            }
+            fprintf(stderr, "search+filter+sort avg: %.2f ms (%d queries)\n", double(total) / queries.size(), int(queries.size()));
+
+            ft.restart();
+            catalog.setSearch(QString());
+            catalog.setSort(QStringLiteral("stars"));
+            fprintf(stderr, "sort by stars: %lld ms\n", (long long)ft.elapsed());
+
+            ft.restart();
+            catalog.setCategory(QStringLiteral("Widgets"));
+            fprintf(stderr, "category=Widgets: %lld ms\n", (long long)ft.elapsed());
+
+            struct rusage ru{};
+            getrusage(RUSAGE_SELF, &ru);
+#ifdef Q_OS_MACOS
+            const double peak = double(ru.ru_maxrss) / (1024.0 * 1024.0);
+#else
+            const double peak = double(ru.ru_maxrss) / 1024.0;
+#endif
+            fprintf(stderr, "current RSS: %.1f MB, peak RSS: %.1f MB\n", processRssMb(), peak);
+            QCoreApplication::quit();
+        });
+        bench->start();
+    }
 
     const QString shotPath = parser.value(shotOpt);
     if (!shotPath.isEmpty()) {

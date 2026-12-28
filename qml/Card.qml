@@ -44,6 +44,7 @@ Rectangle {
                 id: thumb
                 anchors.fill: parent
                 source: card.thumbnail
+                sourceSize.width: Math.round(card.width * 1.6)
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true

@@ -8,6 +8,7 @@ SOURCES += \
     src/main.cpp \
     src/http.cpp \
     src/catalogmodel.cpp \
+    src/catalogparser.cpp \
     src/registry.cpp \
     src/registryclient.cpp \
     src/verifier.cpp \
@@ -18,6 +19,8 @@ SOURCES += \
 HEADERS += \
     src/http.h \
     src/catalogmodel.h \
+    src/catalogentry.h \
+    src/catalogparser.h \
     src/registry.h \
     src/registryclient.h \
     src/verifier.h \

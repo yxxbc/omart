@@ -1,7 +1,10 @@
 #include "catalogmodel.h"
+#include "catalogparser.h"
+#include "rss.h"
 #include "http.h"
 
 #include <QDate>
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -9,72 +12,13 @@
 #include <QMap>
 #include <QMetaObject>
 #include <QUrl>
+#include <cstdio>
 #include <QtConcurrent>
 
 namespace {
 
 const QString kCatalogUrl = QStringLiteral("https://plugins.omarchy.org/catalog.json");
 const QString kSiteBase = QStringLiteral("https://plugins.omarchy.org/");
-
-qint64 msFromDate(const QString &s)
-{
-    QDateTime dt = QDateTime::fromString(s, Qt::ISODate);
-    if (!dt.isValid()) {
-        const QDate d = QDate::fromString(s, QStringLiteral("yyyy-MM-dd"));
-        if (d.isValid())
-            dt = d.startOfDay();
-    }
-    return dt.isValid() ? dt.toMSecsSinceEpoch() : 0;
-}
-
-QVector<CatalogEntry> parseCatalog(const QByteArray &body, QString *err)
-{
-    QVector<CatalogEntry> out;
-    QJsonParseError pe{};
-    const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
-    if (doc.isNull()) {
-        if (err)
-            *err = QStringLiteral("catalog.json 解析失败: %1").arg(pe.errorString());
-        return out;
-    }
-    const QJsonArray arr = doc.object().value(QStringLiteral("plugins")).toArray();
-    out.reserve(arr.size());
-    for (const QJsonValue &v : arr) {
-        const QJsonObject o = v.toObject();
-        CatalogEntry e;
-        e.id = o.value(QStringLiteral("id")).toString();
-        if (e.id.isEmpty())
-            continue;
-        e.slug = e.id;
-        e.name = o.value(QStringLiteral("name")).toString(e.id);
-        e.description = o.value(QStringLiteral("description")).toString();
-        e.author = o.value(QStringLiteral("author")).toString();
-        e.version = o.value(QStringLiteral("version")).toString();
-        e.category = o.value(QStringLiteral("category")).toString();
-        e.kind = o.value(QStringLiteral("kind")).toString();
-        e.license = o.value(QStringLiteral("license")).toString();
-        e.repo = o.value(QStringLiteral("repo")).toString();
-        e.installable = o.value(QStringLiteral("installAvailable")).toBool();
-        e.installCommand = o.value(QStringLiteral("installCommand")).toString();
-        e.installNote = o.value(QStringLiteral("installNote")).toString();
-        e.status = o.value(QStringLiteral("status")).toString();
-        e.verification = o.value(QStringLiteral("verificationStatus")).toString();
-        e.addedDate = o.value(QStringLiteral("addedAt")).toString();
-        e.updatedAt = o.value(QStringLiteral("repositoryUpdatedAt")).toString();
-        e.initials = o.value(QStringLiteral("initials")).toString();
-        e.thumb = o.value(QStringLiteral("previewThumbnail")).toString();
-        e.detail = o.value(QStringLiteral("previewImage")).toString();
-        e.stars = o.value(QStringLiteral("stars")).toInt();
-        e.builtin = o.value(QStringLiteral("sourceType")).toString() == QLatin1String("builtin");
-        e.addedMs = msFromDate(e.addedDate);
-        e.updatedMs = msFromDate(e.updatedAt);
-        const QJsonArray tags = o.value(QStringLiteral("tags")).toArray();
-        for (const QJsonValue &t : tags)
-            e.tags << t.toString();
-        out.push_back(e);
-    }
-    return out;
-}
 
 } // namespace
 
@@ -195,7 +139,7 @@ void CatalogModel::reload()
     m_error.clear();
     emit loadingChanged();
     emit errorChanged();
-    m_http->getJson(kCatalogUrl, QStringLiteral("catalog"));
+    m_http->getJsonStale(kCatalogUrl, QStringLiteral("catalog"));
 }
 
 void CatalogModel::onGot(const QString &tag, const QByteArray &body)
@@ -204,11 +148,17 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
         return;
 
     auto *watcher = new QFutureWatcher<QVector<CatalogEntry>>(this);
-    connect(watcher, &QFutureWatcher<QVector<CatalogEntry>>::finished, this, [this, watcher]() {
+    auto *parseTimer = new QElapsedTimer();
+    parseTimer->start();
+    connect(watcher, &QFutureWatcher<QVector<CatalogEntry>>::finished, this, [this, watcher, parseTimer]() {
+        m_lastParseMs = int(parseTimer->elapsed());
+        delete parseTimer;
         const QVector<CatalogEntry> entries = watcher->result();
         watcher->deleteLater();
         m_loading = false;
         emit loadingChanged();
+        if (qEnvironmentVariableIsSet("OPS_TRACE_RSS"))
+            fprintf(stderr, "[rss] after parse: %.1f MB\n", processRssMb());
         if (entries.isEmpty()) {
             m_error = QStringLiteral("目录为空或解析失败");
             emit errorChanged();
@@ -216,12 +166,18 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
             return;
         }
         ingest(entries);
+        if (qEnvironmentVariableIsSet("OPS_TRACE_RSS"))
+            fprintf(stderr, "[rss] after ingest: %.1f MB\n", processRssMb());
         m_updatedText = QDateTime::currentDateTime().toString(QStringLiteral("MM-dd HH:mm"));
         emit loadedChanged();
         emit finished();
     });
-    // Parsing 16 MB of JSON off the UI thread.
-    watcher->setFuture(QtConcurrent::run([body]() { return parseCatalog(body, nullptr); }));
+    // Parsing 17 MB of JSON off the UI thread.
+    watcher->setFuture(QtConcurrent::run([body]() {
+        QVector<CatalogEntry> entries;
+        parseCatalogJson(body, entries);
+        return entries;
+    }));
 }
 
 void CatalogModel::onFailed(const QString &tag, const QString &error)
@@ -283,6 +239,8 @@ void CatalogModel::ingest(const QVector<CatalogEntry> &entries)
 
 void CatalogModel::rebuild()
 {
+    QElapsedTimer rt;
+    rt.start();
     const QString q = m_search.trimmed().toLower();
     QVector<int> vis;
     vis.reserve(m_all.size());
@@ -295,35 +253,35 @@ void CatalogModel::rebuild()
             continue;
         if (m_onlyInstalled && !m_installed.contains(e.id))
             continue;
-        if (!q.isEmpty()) {
-            const bool hit = e.name.toLower().contains(q) || e.id.toLower().contains(q)
-                || e.author.toLower().contains(q) || e.description.toLower().contains(q)
-                || e.kind.toLower().contains(q) || e.category.toLower().contains(q)
-                || e.tags.join(QLatin1Char(' ')).toLower().contains(q);
-            if (!hit)
-                continue;
-        }
+        if (!q.isEmpty() && !e.haystack.contains(q))
+            continue;
         vis.push_back(i);
     }
 
-    auto score = [this, &q](const CatalogEntry &e) {
+    auto score = [&q](const CatalogEntry &e) {
         if (q.isEmpty())
             return e.stars;
-        const QString n = e.name.toLower();
         int s = 0;
-        if (n.startsWith(q))
+        if (e.lowerName.startsWith(q))
             s = 4;
-        else if (n.contains(q))
+        else if (e.lowerName.contains(q))
             s = 3;
-        else if (e.id.toLower().contains(q))
+        else if (e.id.contains(q, Qt::CaseInsensitive))
             s = 2;
-        else if (e.author.toLower().contains(q))
+        else if (e.author.contains(q, Qt::CaseInsensitive))
             s = 1;
         return s * 1000 + qMin(e.stars, 999);
     };
 
+    // Score each match once instead of inside every comparison.
+    QVector<int> keys(m_all.size());
+    if (m_sort == QLatin1String("relevance") || m_sort.isEmpty()) {
+        for (int idx : vis)
+            keys[idx] = score(m_all.at(idx));
+    }
+
     const QString sort = m_sort;
-    std::sort(vis.begin(), vis.end(), [this, sort, &score](int ia, int ib) {
+    std::sort(vis.begin(), vis.end(), [this, sort, &keys](int ia, int ib) {
         const CatalogEntry &a = m_all.at(ia);
         const CatalogEntry &b = m_all.at(ib);
         if (sort == QLatin1String("stars")) {
@@ -336,15 +294,14 @@ void CatalogModel::rebuild()
             if (a.updatedMs != b.updatedMs)
                 return a.updatedMs > b.updatedMs;
         } else if (sort == QLatin1String("name")) {
-            const int c = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+            const int c = a.lowerName.compare(b.lowerName);
             if (c != 0)
                 return c < 0;
         } else {
-            const int sa = score(a), sb = score(b);
-            if (sa != sb)
-                return sa > sb;
+            if (keys.at(ia) != keys.at(ib))
+                return keys.at(ia) > keys.at(ib);
         }
-        const int c = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+        const int c = a.lowerName.compare(b.lowerName);
         if (c != 0)
             return c < 0;
         return a.id < b.id;
@@ -353,6 +310,7 @@ void CatalogModel::rebuild()
     beginResetModel();
     m_visible = vis;
     endResetModel();
+    m_lastRebuildMs = int(rt.elapsed());
     emit countChanged();
 }
 

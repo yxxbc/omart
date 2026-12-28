@@ -7,20 +7,9 @@
 #include <QStringList>
 #include <QVector>
 
-class Http;
+#include "catalogentry.h"
 
-// One entry of the community plugin catalog (plugins.omarchy.org/catalog.json).
-struct CatalogEntry {
-    QString id, slug, name, description, author, version, category, kind, license, repo;
-    QString installCommand, installNote, status, verification, addedDate, updatedAt, initials;
-    QString thumb, detail;
-    QStringList tags;
-    int stars = 0;
-    qint64 addedMs = 0;
-    qint64 updatedMs = 0;
-    bool installable = false;
-    bool builtin = false;
-};
+class Http;
 
 // Browsable model over the catalog: holds every entry, and exposes a filtered,
 // sorted view (search + category + kind + installed-only) to QML.
@@ -88,6 +77,10 @@ public:
     Q_INVOKABLE QVariantMap get(int row) const;
     void setInstalled(const QSet<QString> &ids);
 
+    // Timings for --bench (milliseconds).
+    int lastParseMs() const { return m_lastParseMs; }
+    int lastRebuildMs() const { return m_lastRebuildMs; }
+
     void setSearch(const QString &v);
     void setCategory(const QString &v);
     void setKind(const QString &v);
@@ -120,4 +113,6 @@ private:
     QString m_updatedText;
     bool m_loading = false;
     bool m_onlyInstalled = false;
+    int m_lastParseMs = 0;
+    int m_lastRebuildMs = 0;
 };

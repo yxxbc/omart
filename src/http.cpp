@@ -3,6 +3,8 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
+#include <cstdio>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,6 +16,17 @@
 #include <QTimer>
 
 namespace {
+
+QElapsedTimer &traceClock()
+{
+    static QElapsedTimer t;
+    return t;
+}
+
+struct TraceClockInit {
+    TraceClockInit() { traceClock().start(); }
+};
+const TraceClockInit g_traceClockInit;
 
 bool transientError(QNetworkReply::NetworkError e)
 {
@@ -54,12 +67,31 @@ QString Http::userAgent()
     return QStringLiteral("OmarchyPluginStore/0.1 (native Qt client)");
 }
 
+qint64 traceElapsedMs()
+{
+    return traceClock().elapsed();
+}
+
 void Http::getJson(const QString &url, const QString &tag)
 {
     request(url, tag, 0);
 }
 
-void Http::request(const QString &url, const QString &tag, int attempt)
+void Http::getJsonStale(const QString &url, const QString &tag)
+{
+    QByteArray cached;
+    QString etag;
+    const bool haveCache = cacheLoad(QUrl(url), cached, etag) && !cached.isEmpty();
+    if (haveCache) {
+        if (qEnvironmentVariableIsSet("OPS_TRACE_HTTP"))
+            fprintf(stderr, "[http] stale %s (cache %d bytes) at %lld ms\n", qPrintable(tag), int(cached.size()),
+                    (long long)traceElapsedMs());
+        emit got(tag, cached);
+    }
+    request(url, tag, 0, haveCache, haveCache ? cached : QByteArray());
+}
+
+void Http::request(const QString &url, const QString &tag, int attempt, bool haveStale, const QByteArray &staleBody)
 {
     const QUrl u(url);
     if (!u.isValid()) {
@@ -82,7 +114,11 @@ void Http::request(const QString &url, const QString &tag, int attempt)
     reply->setProperty("url", url);
     reply->setProperty("tag", tag);
     reply->setProperty("attempt", attempt);
+    reply->setProperty("haveStale", haveStale);
+    reply->setProperty("staleBody", staleBody);
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const bool haveStale = reply->property("haveStale").toBool();
+        const QByteArray staleBody = reply->property("staleBody").toByteArray();
         const QString url = reply->property("url").toString();
         const QString tag = reply->property("tag").toString();
         const int attempt = reply->property("attempt").toInt();
@@ -94,9 +130,13 @@ void Http::request(const QString &url, const QString &tag, int attempt)
         reply->deleteLater();
 
         if (status == 304) {
+            if (haveStale)
+                return; // the cached body was already delivered
             QByteArray cachedBody;
             QString cachedEtag;
             if (cacheLoad(QUrl(url), cachedBody, cachedEtag)) {
+                if (qEnvironmentVariableIsSet("OPS_TRACE_HTTP"))
+                    fprintf(stderr, "[http] 304 %s (cache %d bytes) at %lld ms\n", qPrintable(tag), int(cachedBody.size()), (long long)traceElapsedMs());
                 emit got(tag, cachedBody);
                 return;
             }
@@ -111,14 +151,23 @@ void Http::request(const QString &url, const QString &tag, int attempt)
 
         if (status == 200 && err == QNetworkReply::NoError) {
             cacheStore(QUrl(url), body, etag);
+            if (qEnvironmentVariableIsSet("OPS_TRACE_HTTP"))
+                fprintf(stderr, "[http] 200 %s (%d bytes) at %lld ms\n", qPrintable(tag), int(body.size()), (long long)traceElapsedMs());
+            if (haveStale && body == staleBody)
+                return; // unchanged body: the stale copy already shown
             emit got(tag, body);
             return;
         }
 
         if (attempt < 2 && status == 0 && transientError(err)) {
-            QTimer::singleShot(600 * (attempt + 1), this, [this, url, tag, attempt]() { request(url, tag, attempt + 1); });
+            QTimer::singleShot(600 * (attempt + 1), this, [this, url, tag, attempt, haveStale, staleBody]() {
+                request(url, tag, attempt + 1, haveStale, staleBody);
+            });
             return;
         }
+
+        if (haveStale)
+            return; // best-effort revalidation of what is already on screen
 
         if (status != 0)
             emit failed(tag, QStringLiteral("HTTP %1").arg(status));

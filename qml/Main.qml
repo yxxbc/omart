@@ -122,10 +122,7 @@ ApplicationWindow {
             installer.updatePlugin(detail.id);
     }
 
-    onQueryChanged: {
-        catalog.search = query;
-        registry.search = query;
-    }
+    onQueryChanged: queryDebounce.restart()
     onCategoryChanged: {
         catalog.category = category;
         registry.category = category;
@@ -149,6 +146,15 @@ ApplicationWindow {
                 }
             }
         });
+    }
+
+    Timer {
+        id: queryDebounce
+        interval: 130
+        onTriggered: {
+            catalog.search = root.query;
+            registry.search = root.query;
+        }
     }
 
     Timer {
@@ -584,7 +590,7 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.margins: 10
                                 clip: true
-                                cacheBuffer: 900
+                                cacheBuffer: 400
                                 model: root.activeModel
                                 cellWidth: Math.max(230, Math.floor((width - 8) / Math.max(2, Math.floor((width + 8) / 272))))
                                 cellHeight: Math.round(cellWidth * 0.54) + 108
@@ -795,6 +801,10 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        if (query.length > 0) {
+            catalog.search = query;
+            registry.search = query;
+        }
         // The catalog is the default source: load it unless something is cached.
         if (source === "catalog" && catalog.total === 0)
             catalog.reload();

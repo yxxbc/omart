@@ -91,9 +91,29 @@ src/theme.*           跟随 Omarchy 主题
 qml/Main.qml, Card.qml, DetailPane.qml
 ```
 
+## 性能
+
+在 Apple Silicon（Qt 6.12，offscreen 测，含一次 304 重验证）实测：
+
+| 指标 | 数值 |
+|---|---|
+| 冷启动 → 有数据可看 | ~0.52 s（进程初始化 ~0.13 s，QML 引擎加载 ~0.28 s，目录解析 ~0.09 s） |
+| 第二次启动（304） | 先秒出缓存数据（stale-while-revalidate），后台静默重验证；内容变了才会重解析 |
+| 解析 17 MB 目录 | ~93 ms，在 worker 线程（自写的流式 JSON 扫描，跳过 25 个不用的字段；QJsonDocument 要 ~180 ms 且峰值多 ~60 MB） |
+| 搜索/排序/分类（纯 C++） | 搜索 1.5 ms、按星标排序 2 ms、切分类 <1 ms（预计算小写 haystack 与排序 key，6291 条） |
+| 搜索（含 QML 视图刷新） | ~8.5 ms / 次，输入 130 ms 防抖 |
+| 常驻 CPU | 0%（无动画时不刷帧） |
+| 内存 | ~153 MB（数据就绪）→ ~172 MB（空闲、网格与预览图解码后）。构成：Qt 基础 ~35 MB、QML 引擎/场景 ~64 MB、目录模型 ~30 MB、解码的 WebP 预览 ~15–20 MB |
+| 注册表源（无 6291 目录） | ~100 MB |
+
+说明：内存的大头是 Qt Quick 运行时和预览图，不是数据本身；若要把常驻压到 100 MB 以下，下一步是把目录换成磁盘索引（SQLite）+ 分页查询、模型只保留当前页（未做，见"已知取舍"）。
+
+`--bench` 可复现：`./omarchy-plugin-store --bench`（需要 `QT_QPA_PLATFORM=offscreen` 才会和窗口无关）。
+
 ## 已知取舍
 
 - 注册表安装没走官方 CLI（它还不支持 `publisher/name`），如果哪天 `omarchy plugin add pub/name` 上线，可以把它换成 CLI 调用，签名逻辑仍保留在这里做预检。
 - 目录安装用的就是官方 CLI，所以行为与官网给的安装命令一致（含校验、启用）。
-- 目录的"更新时间"来自 catalog.json 缓存，靠 ETag 重验证，不是实时。
+- 目录的"更新时间"来自 catalog.json 缓存，靠 ETag 重验证，不是实时（stale-while-revalidate：先显示缓存，再后台对账）。
+- 逐条数据在 QML 里仍然走 `data()` 里按需构造 QString，切到"磁盘索引 + 分页"能再省 ~30 MB 与启动时的解析。
 - 注册表的 staging 数据大多是测试插件；正式切到 `plugins.omarchy.org` 后会自动切换（探测 `/plugins.json`）。
