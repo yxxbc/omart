@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Download slot</title>
+  <rect width="128" height="128" rx="28" fill="#101114"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#2a2c33" stroke-width="2"/>
+  <path d="M55 18 H73 V54 H88 L64 90 L40 54 H55 Z" fill="#FFD60A" stroke="#FFD60A" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="22" y="100" width="84" height="13" rx="6.5" fill="#e6e6e9"/>
+</svg>

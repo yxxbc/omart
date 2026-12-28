@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Constellation</title>
+  <rect width="128" height="128" rx="28" fill="#101114"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#2a2c33" stroke-width="2"/>
+  <path d="M64 46 L82 64 L64 82 L46 64 Z" fill="#FFD60A"/>
+  <circle cx="98.64" cy="84.00" r="9.0" fill="#7aa2f7"/>
+  <circle cx="64.00" cy="104.00" r="9.0" fill="#e6e6e9"/>
+  <circle cx="29.36" cy="84.00" r="9.0" fill="#e6e6e9"/>
+  <circle cx="29.36" cy="44.00" r="9.0" fill="#7aa2f7"/>
+  <circle cx="64.00" cy="24.00" r="9.0" fill="#e6e6e9"/>
+  <circle cx="98.64" cy="44.00" r="9.0" fill="#e6e6e9"/>
+</svg>

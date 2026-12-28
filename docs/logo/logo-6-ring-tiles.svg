@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Ring of tiles</title>
+  <rect width="128" height="128" rx="28" fill="#101114"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#2a2c33" stroke-width="2"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#FFD60A" transform="translate(90.16 37.84) rotate(45.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(101.00 64.00) rotate(90.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(90.16 90.16) rotate(135.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(64.00 101.00) rotate(180.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(37.84 90.16) rotate(225.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(27.00 64.00) rotate(270.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(37.84 37.84) rotate(315.0)"/>
+  <rect x="-10.0" y="-8.5" width="20.0" height="17.0" rx="6.0" fill="#e6e6e9" transform="translate(64.00 27.00) rotate(360.0)"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Diamond gem</title>
+  <rect width="128" height="128" rx="28" fill="#FFD60A"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#e0b800" stroke-width="2"/>
+  <path d="M64 15 L113 64 L64 113 L15 64 Z" fill="#101114"/>
+  <path d="M64 41 L87 64 L64 87 L41 64 Z" fill="#FFD60A"/>
+  <path d="M64 56 L72 64 L64 72 L56 64 Z" fill="#101114"/>
+</svg>

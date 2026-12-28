@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omarchy Plugin Store — logo variants</title>
+<style>
+  :root {
+    --ink: #101114; --fg: #e6e6e9; --yellow: #FFD60A; --blue: #7aa2f7;
+    --dark: #0e0e10; --light: #f4f4f5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 28px 64px; background: #17181c; color: var(--fg);
+         font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: #9a9aa4; margin: 0 0 28px; }
+  .row { background: #1e2024; border: 1px solid #2a2c33; border-radius: 16px;
+          padding: 20px 22px; margin: 0 0 20px; }
+  .head h2 { margin: 0 0 6px; font-size: 20px; letter-spacing: -0.01em; }
+  .head h2 em { font-style: normal; font-weight: 500; color: #b7b7c0; }
+  .head .n { display: inline-block; min-width: 26px; color: var(--yellow); font-variant-numeric: tabular-nums; }
+  .concept { margin: 0 0 4px; }
+  .accent { margin: 0 0 4px; color: #9a9aa4; font-size: 13px; }
+  .files code { color: #9a9aa4; font-size: 12px; }
+  .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+           border: 1px solid #3a3c44; vertical-align: -2px; margin-left: 4px; }
+  .walls { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
+  .wall { flex: 1 1 340px; border-radius: 12px; padding: 12px 14px; border: 1px solid #2a2c33; }
+  .wall.dark { background: var(--dark); }
+  .wall.light { background: var(--light); border-color: #d6d6dc; }
+  .walllabel { font-size: 11px; color: #8a8a94; margin-bottom: 6px; letter-spacing: 0.02em; }
+  .wall.light .walllabel { color: #6b6b73; }
+  .sizes { display: flex; align-items: center; gap: 14px; }
+  .sizes img { image-rendering: -webkit-optimize-contrast; }
+  .pngrow { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  .pnglabel { font-size: 11px; color: #8a8a94; min-width: 120px; }
+  .pngrow img { border-radius: 6px; }
+  .mono { margin-top: 28px; background: #1e2024; border: 1px solid #2a2c33;
+           border-radius: 16px; padding: 20px 22px; }
+  .mono h2 { font-size: 18px; margin: 0 0 4px; }
+  .mono p { margin: 0 0 14px; color: #9a9aa4; font-size: 13px; }
+  .monoitem { margin-bottom: 14px; }
+  .monoitem code { font-size: 12px; color: #b7b7c0; }
+  .walls.mini .wall { flex: 0 1 auto; min-width: 260px; }
+  .mono .sizes img, .monoitem img { display: inline-block; }
+  footer { color: #6f707a; font-size: 12px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<h1>Omarchy Plugin Store — logo variants</h1>
+<p class="sub">8 app-icon candidates, shown at 128 · 64 · 32 · 16 px on a dark (#0e0e10) and
+a light (#f4f4f5) background. Every icon is a standalone 128×128 SVG with a near-black rounded plate,
+so it also sits cleanly directly on either wallpaper. See <code>README.md</code> for the
+comparison table and recommendation.</p>
+
+  <section class="row" id="v1">
+    <div class="head">
+      <h2><span class="n">1</span> grid-four <em>— Store grid</em></h2>
+      <p class="concept">2x2 grid of rounded plugin tiles, top-right tile in yellow accent.</p>
+      <p class="accent">accent: yellow #FFD60A on near-black plate <span class="chip" style="background:#7aa2f7"></span><span class="chip" style="background:#FFD60A"></span></p>
+      <p class="files"><code>logo-1-grid-four.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-1-grid-four.svg" width="128" height="128" alt=""><img src="logo-1-grid-four.svg" width="64" height="64" alt=""><img src="logo-1-grid-four.svg" width="32" height="32" alt=""><img src="logo-1-grid-four.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-1-grid-four.svg" width="128" height="128" alt=""><img src="logo-1-grid-four.svg" width="64" height="64" alt=""><img src="logo-1-grid-four.svg" width="32" height="32" alt=""><img src="logo-1-grid-four.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-1-grid-four-128.png" width="128" height="128" alt="logo 1 at 128px"><img src="logo-1-grid-four-64.png" width="64" height="64" alt="logo 1 at 64px"><img src="logo-1-grid-four-32.png" width="32" height="32" alt="logo 1 at 32px"><img src="logo-1-grid-four-16.png" width="16" height="16" alt="logo 1 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v2">
+    <div class="head">
+      <h2><span class="n">2</span> storefront <em>— Storefront</em></h2>
+      <p class="concept">Four-stripe awning over a shop window with one yellow product tile.</p>
+      <p class="accent">accent: yellow + foreground #e6e6e9 stripes on near-black plate <span class="chip" style="background:#FFD60A"></span><span class="chip" style="background:#e6e6e9"></span></p>
+      <p class="files"><code>logo-2-storefront.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-2-storefront.svg" width="128" height="128" alt=""><img src="logo-2-storefront.svg" width="64" height="64" alt=""><img src="logo-2-storefront.svg" width="32" height="32" alt=""><img src="logo-2-storefront.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-2-storefront.svg" width="128" height="128" alt=""><img src="logo-2-storefront.svg" width="64" height="64" alt=""><img src="logo-2-storefront.svg" width="32" height="32" alt=""><img src="logo-2-storefront.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-2-storefront-128.png" width="128" height="128" alt="logo 2 at 128px"><img src="logo-2-storefront-64.png" width="64" height="64" alt="logo 2 at 64px"><img src="logo-2-storefront-32.png" width="32" height="32" alt="logo 2 at 32px"><img src="logo-2-storefront-16.png" width="16" height="16" alt="logo 2 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v3">
+    <div class="head">
+      <h2><span class="n">3</span> diamond-gem <em>— Diamond gem</em></h2>
+      <p class="concept">Omarchy-style diamond on a yellow plate, with nested ink/yellow cut-outs.</p>
+      <p class="accent">accent: yellow #FFD60A plate with near-black #101114 glyph <span class="chip" style="background:#FFD60A"></span><span class="chip" style="background:#101114"></span></p>
+      <p class="files"><code>logo-3-diamond-gem.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-3-diamond-gem.svg" width="128" height="128" alt=""><img src="logo-3-diamond-gem.svg" width="64" height="64" alt=""><img src="logo-3-diamond-gem.svg" width="32" height="32" alt=""><img src="logo-3-diamond-gem.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-3-diamond-gem.svg" width="128" height="128" alt=""><img src="logo-3-diamond-gem.svg" width="64" height="64" alt=""><img src="logo-3-diamond-gem.svg" width="32" height="32" alt=""><img src="logo-3-diamond-gem.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-3-diamond-gem-128.png" width="128" height="128" alt="logo 3 at 128px"><img src="logo-3-diamond-gem-64.png" width="64" height="64" alt="logo 3 at 64px"><img src="logo-3-diamond-gem-32.png" width="32" height="32" alt="logo 3 at 32px"><img src="logo-3-diamond-gem-16.png" width="16" height="16" alt="logo 3 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v4">
+    <div class="head">
+      <h2><span class="n">4</span> download <em>— Download slot</em></h2>
+      <p class="concept">Bold down arrow dropping into a horizontal slot - &#x27;install&#x27; as an action.</p>
+      <p class="accent">accent: yellow #FFD60A arrow, foreground slot on near-black plate <span class="chip" style="background:#FFD60A"></span><span class="chip" style="background:#e6e6e9"></span></p>
+      <p class="files"><code>logo-4-download.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-4-download.svg" width="128" height="128" alt=""><img src="logo-4-download.svg" width="64" height="64" alt=""><img src="logo-4-download.svg" width="32" height="32" alt=""><img src="logo-4-download.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-4-download.svg" width="128" height="128" alt=""><img src="logo-4-download.svg" width="64" height="64" alt=""><img src="logo-4-download.svg" width="32" height="32" alt=""><img src="logo-4-download.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-4-download-128.png" width="128" height="128" alt="logo 4 at 128px"><img src="logo-4-download-64.png" width="64" height="64" alt="logo 4 at 64px"><img src="logo-4-download-32.png" width="32" height="32" alt="logo 4 at 32px"><img src="logo-4-download-16.png" width="16" height="16" alt="logo 4 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v5">
+    <div class="head">
+      <h2><span class="n">5</span> constellation <em>— Constellation</em></h2>
+      <p class="concept">Yellow diamond centre with orbiting dots: community plugins around the store.</p>
+      <p class="accent">accent: yellow centre, blue #7aa2f7 + foreground dots on near-black plate <span class="chip" style="background:#FFD60A"></span><span class="chip" style="background:#7aa2f7"></span><span class="chip" style="background:#e6e6e9"></span></p>
+      <p class="files"><code>logo-5-constellation.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-5-constellation.svg" width="128" height="128" alt=""><img src="logo-5-constellation.svg" width="64" height="64" alt=""><img src="logo-5-constellation.svg" width="32" height="32" alt=""><img src="logo-5-constellation.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-5-constellation.svg" width="128" height="128" alt=""><img src="logo-5-constellation.svg" width="64" height="64" alt=""><img src="logo-5-constellation.svg" width="32" height="32" alt=""><img src="logo-5-constellation.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-5-constellation-128.png" width="128" height="128" alt="logo 5 at 128px"><img src="logo-5-constellation-64.png" width="64" height="64" alt="logo 5 at 64px"><img src="logo-5-constellation-32.png" width="32" height="32" alt="logo 5 at 32px"><img src="logo-5-constellation-16.png" width="16" height="16" alt="logo 5 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v6">
+    <div class="head">
+      <h2><span class="n">6</span> ring-tiles <em>— Ring of tiles</em></h2>
+      <p class="concept">Circle &#x27;O&#x27; (for Omarchy) built from eight rounded tile segments, one yellow.</p>
+      <p class="accent">accent: one yellow #FFD60A segment, remaining segments foreground <span class="chip" style="background:#e6e6e9"></span><span class="chip" style="background:#FFD60A"></span></p>
+      <p class="files"><code>logo-6-ring-tiles.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-6-ring-tiles.svg" width="128" height="128" alt=""><img src="logo-6-ring-tiles.svg" width="64" height="64" alt=""><img src="logo-6-ring-tiles.svg" width="32" height="32" alt=""><img src="logo-6-ring-tiles.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-6-ring-tiles.svg" width="128" height="128" alt=""><img src="logo-6-ring-tiles.svg" width="64" height="64" alt=""><img src="logo-6-ring-tiles.svg" width="32" height="32" alt=""><img src="logo-6-ring-tiles.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-6-ring-tiles-128.png" width="128" height="128" alt="logo 6 at 128px"><img src="logo-6-ring-tiles-64.png" width="64" height="64" alt="logo 6 at 64px"><img src="logo-6-ring-tiles-32.png" width="32" height="32" alt="logo 6 at 32px"><img src="logo-6-ring-tiles-16.png" width="16" height="16" alt="logo 6 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v7">
+    <div class="head">
+      <h2><span class="n">7</span> shelf <em>— Shelf list</em></h2>
+      <p class="concept">Stacked rounded bars - a plugin catalogue list with the top entry highlighted.</p>
+      <p class="accent">accent: yellow highlight bar over foreground + slate bars on near-black plate <span class="chip" style="background:#FFD60A"></span><span class="chip" style="background:#e6e6e9"></span></p>
+      <p class="files"><code>logo-7-shelf.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-7-shelf.svg" width="128" height="128" alt=""><img src="logo-7-shelf.svg" width="64" height="64" alt=""><img src="logo-7-shelf.svg" width="32" height="32" alt=""><img src="logo-7-shelf.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-7-shelf.svg" width="128" height="128" alt=""><img src="logo-7-shelf.svg" width="64" height="64" alt=""><img src="logo-7-shelf.svg" width="32" height="32" alt=""><img src="logo-7-shelf.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-7-shelf-128.png" width="128" height="128" alt="logo 7 at 128px"><img src="logo-7-shelf-64.png" width="64" height="64" alt="logo 7 at 64px"><img src="logo-7-shelf-32.png" width="32" height="32" alt="logo 7 at 32px"><img src="logo-7-shelf-16.png" width="16" height="16" alt="logo 7 at 16px">
+    </div>
+  </section>
+  <section class="row" id="v8">
+    <div class="head">
+      <h2><span class="n">8</span> plug <em>— Plug</em></h2>
+      <p class="concept">Two yellow prongs seated in a blue socket body - &#x27;plugin&#x27; made literal.</p>
+      <p class="accent">accent: blue #7aa2f7 body + yellow prongs on near-black plate <span class="chip" style="background:#7aa2f7"></span><span class="chip" style="background:#FFD60A"></span></p>
+      <p class="files"><code>logo-8-plug.svg</code></p>
+    </div>
+    <div class="walls">
+      <div class="wall dark">
+        <div class="walllabel">on #0e0e10</div>
+        <div class="sizes"><img src="logo-8-plug.svg" width="128" height="128" alt=""><img src="logo-8-plug.svg" width="64" height="64" alt=""><img src="logo-8-plug.svg" width="32" height="32" alt=""><img src="logo-8-plug.svg" width="16" height="16" alt=""></div>
+      </div>
+      <div class="wall light">
+        <div class="walllabel">on #f4f4f5</div>
+        <div class="sizes"><img src="logo-8-plug.svg" width="128" height="128" alt=""><img src="logo-8-plug.svg" width="64" height="64" alt=""><img src="logo-8-plug.svg" width="32" height="32" alt=""><img src="logo-8-plug.svg" width="16" height="16" alt=""></div>
+      </div>
+    </div>
+    <div class="pngrow">
+      <span class="pnglabel">PNG 128 / 64 / 32 / 16</span>
+      <img src="logo-8-plug-128.png" width="128" height="128" alt="logo 8 at 128px"><img src="logo-8-plug-64.png" width="64" height="64" alt="logo 8 at 64px"><img src="logo-8-plug-32.png" width="32" height="32" alt="logo 8 at 32px"><img src="logo-8-plug-16.png" width="16" height="16" alt="logo 8 at 16px">
+    </div>
+  </section>
+<section class="mono">
+  <h2>Monochrome tray variants</h2>
+  <p>Single colour <code>#e6e6e9</code> on a transparent background, for the bar / tray.</p>
+  <div class="monoitem"><code>logo-1-grid-four-mono.svg</code><div class="walls mini"><div class="wall dark"><img src="logo-1-grid-four-mono.svg" width="64" height="64" alt=""><img src="logo-1-grid-four-mono.svg" width="48" height="48" alt=""><img src="logo-1-grid-four-mono.svg" width="32" height="32" alt=""><img src="logo-1-grid-four-mono.svg" width="24" height="24" alt=""></div><div class="wall light"><img src="logo-1-grid-four-mono.svg" width="64" height="64" alt=""><img src="logo-1-grid-four-mono.svg" width="48" height="48" alt=""><img src="logo-1-grid-four-mono.svg" width="32" height="32" alt=""><img src="logo-1-grid-four-mono.svg" width="24" height="24" alt=""></div></div></div><div class="monoitem"><code>logo-3-diamond-gem-mono.svg</code><div class="walls mini"><div class="wall dark"><img src="logo-3-diamond-gem-mono.svg" width="64" height="64" alt=""><img src="logo-3-diamond-gem-mono.svg" width="48" height="48" alt=""><img src="logo-3-diamond-gem-mono.svg" width="32" height="32" alt=""><img src="logo-3-diamond-gem-mono.svg" width="24" height="24" alt=""></div><div class="wall light"><img src="logo-3-diamond-gem-mono.svg" width="64" height="64" alt=""><img src="logo-3-diamond-gem-mono.svg" width="48" height="48" alt=""><img src="logo-3-diamond-gem-mono.svg" width="32" height="32" alt=""><img src="logo-3-diamond-gem-mono.svg" width="24" height="24" alt=""></div></div></div><div class="monoitem"><code>logo-4-download-mono.svg</code><div class="walls mini"><div class="wall dark"><img src="logo-4-download-mono.svg" width="64" height="64" alt=""><img src="logo-4-download-mono.svg" width="48" height="48" alt=""><img src="logo-4-download-mono.svg" width="32" height="32" alt=""><img src="logo-4-download-mono.svg" width="24" height="24" alt=""></div><div class="wall light"><img src="logo-4-download-mono.svg" width="64" height="64" alt=""><img src="logo-4-download-mono.svg" width="48" height="48" alt=""><img src="logo-4-download-mono.svg" width="32" height="32" alt=""><img src="logo-4-download-mono.svg" width="24" height="24" alt=""></div></div></div>
+</section>
+<footer>Generated from <code>docs/logo</code> · PNG previews: <code>sheet-dark.png</code>,
+<code>sheet-light.png</code>, <code>logo-N-&lt;slug&gt;-128.png</code>.</footer>
+</body>
+</html>

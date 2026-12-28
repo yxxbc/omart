@@ -1,0 +1,130 @@
+[
+  {
+    "num": 1,
+    "slug": "grid-four",
+    "name": "Store grid",
+    "concept": "2x2 grid of rounded plugin tiles, top-right tile in yellow accent.",
+    "accent": "yellow #FFD60A on near-black plate",
+    "file": "logo-1-grid-four.svg",
+    "swatches": [
+      "#7aa2f7",
+      "#FFD60A"
+    ],
+    "pros": "Instantly reads as a grid of plugins; closest cousin to the current icon; balanced.",
+    "cons": "Generic 'apps' silhouette; four tiles get tight below ~16 px.",
+    "use": "Primary app icon candidate."
+  },
+  {
+    "num": 2,
+    "slug": "storefront",
+    "name": "Storefront",
+    "concept": "Four-stripe awning over a shop window with one yellow product tile.",
+    "accent": "yellow + foreground #e6e6e9 stripes on near-black plate",
+    "file": "logo-2-storefront.svg",
+    "swatches": [
+      "#FFD60A",
+      "#e6e6e9"
+    ],
+    "pros": "Unmistakably a shop; yellow/white stripes stay crisp when small.",
+    "cons": "More detail than others; shop-window frame gets thin at 16 px.",
+    "use": "App icon / store badge; also good for a 'browse' empty-state."
+  },
+  {
+    "num": 3,
+    "slug": "diamond-gem",
+    "name": "Diamond gem",
+    "concept": "Omarchy-style diamond on a yellow plate, with nested ink/yellow cut-outs.",
+    "accent": "yellow #FFD60A plate with near-black #101114 glyph",
+    "file": "logo-3-diamond-gem.svg",
+    "swatches": [
+      "#FFD60A",
+      "#101114"
+    ],
+    "pros": "Boldest silhouette, reads at 16 px, unmistakably 'Omarchy'; stands out on dark and light.",
+    "cons": "Doesn't literally say 'store/plugins'; bright yellow plate is loud next to the dark app UI.",
+    "use": "App icon (accent-forward option); monochrome-safe."
+  },
+  {
+    "num": 4,
+    "slug": "download",
+    "name": "Download slot",
+    "concept": "Bold down arrow dropping into a horizontal slot - 'install' as an action.",
+    "accent": "yellow #FFD60A arrow, foreground slot on near-black plate",
+    "file": "logo-4-download.svg",
+    "swatches": [
+      "#FFD60A",
+      "#e6e6e9"
+    ],
+    "pros": "Action-forward (install), very legible at small sizes, distinctive silhouette.",
+    "cons": "Says 'download' not 'store'; misses the browsable-catalogue idea.",
+    "use": "App icon / install button illustration."
+  },
+  {
+    "num": 5,
+    "slug": "constellation",
+    "name": "Constellation",
+    "concept": "Yellow diamond centre with orbiting dots: community plugins around the store.",
+    "accent": "yellow centre, blue #7aa2f7 + foreground dots on near-black plate",
+    "file": "logo-5-constellation.svg",
+    "swatches": [
+      "#FFD60A",
+      "#7aa2f7",
+      "#e6e6e9"
+    ],
+    "pros": "Suggests a rich ecosystem; airy and modern; lovely at 128 px.",
+    "cons": "Many small dots blur into confetti at 16-24 px; busiest variant.",
+    "use": "App icon for a 'community' narrative; splash/hero art."
+  },
+  {
+    "num": 6,
+    "slug": "ring-tiles",
+    "name": "Ring of tiles",
+    "concept": "Circle 'O' (for Omarchy) built from eight rounded tile segments, one yellow.",
+    "accent": "one yellow #FFD60A segment, remaining segments foreground",
+    "file": "logo-6-ring-tiles.svg",
+    "swatches": [
+      "#e6e6e9",
+      "#FFD60A"
+    ],
+    "pros": "Ties brand 'O' to tiles; ring is a strong, recognisable shape at all sizes.",
+    "cons": "Could read as a loading spinner; eight segments crowd at 16 px.",
+    "use": "App icon; natural spinner/loading animation for the store's busy state."
+  },
+  {
+    "num": 7,
+    "slug": "shelf",
+    "name": "Shelf list",
+    "concept": "Stacked rounded bars - a plugin catalogue list with the top entry highlighted.",
+    "accent": "yellow highlight bar over foreground + slate bars on near-black plate",
+    "file": "logo-7-shelf.svg",
+    "swatches": [
+      "#FFD60A",
+      "#e6e6e9"
+    ],
+    "pros": "Reads as a store listing / browse view; simple and calm, clean at 16 px.",
+    "cons": "Also looks like generic list/hamburger UI; least 'app-like' silhouette.",
+    "use": "App icon alternative; could double as the app's list-mode glyph."
+  },
+  {
+    "num": 8,
+    "slug": "plug",
+    "name": "Plug",
+    "concept": "Two yellow prongs seated in a blue socket body - 'plugin' made literal.",
+    "accent": "blue #7aa2f7 body + yellow prongs on near-black plate",
+    "file": "logo-8-plug.svg",
+    "swatches": [
+      "#7aa2f7",
+      "#FFD60A"
+    ],
+    "pros": "Literal 'plug-in'; blue body differentiates from the yellow-heavy set.",
+    "cons": "Prongs thin out at 16 px; could be mistaken for a USB/battery icon.",
+    "use": "App icon; strongest in the blue accent family."
+  },
+  {
+    "mono": [
+      "logo-1-grid-four-mono.svg",
+      "logo-3-diamond-gem-mono.svg",
+      "logo-4-download-mono.svg"
+    ]
+  }
+]

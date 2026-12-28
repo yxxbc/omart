@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Shelf list</title>
+  <rect width="128" height="128" rx="28" fill="#101114"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#2a2c33" stroke-width="2"/>
+  <rect x="26" y="23" width="56" height="22" rx="11" fill="#FFD60A"/>
+  <rect x="26" y="53" width="76" height="22" rx="11" fill="#e6e6e9"/>
+  <rect x="26" y="83" width="68" height="22" rx="11" fill="#e6e6e9"/>
+</svg>

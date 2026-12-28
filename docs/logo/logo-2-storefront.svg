@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Storefront</title>
+  <rect width="128" height="128" rx="28" fill="#101114"/>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#2a2c33" stroke-width="2"/>
+  <rect x="20.000" y="18.0" width="19.375" height="30.0" rx="6" fill="#FFD60A"/>
+  <rect x="42.875" y="18.0" width="19.375" height="30.0" rx="6" fill="#e6e6e9"/>
+  <rect x="65.750" y="18.0" width="19.375" height="30.0" rx="6" fill="#FFD60A"/>
+  <rect x="88.625" y="18.0" width="19.375" height="30.0" rx="6" fill="#e6e6e9"/>
+  <rect x="24" y="55" width="80" height="52" rx="13" fill="none" stroke="#e6e6e9" stroke-width="6"/>
+  <rect x="51" y="69" width="26" height="24" rx="6" fill="#FFD60A"/>
+</svg>
