@@ -1,0 +1,364 @@
+# ops-catalog — Omarchy 插件商店的 SQLite 目录索引辅助程序（Fujine 编写）
+#
+# 子命令：
+#   ops-catalog index <catalog.json> <db.sqlite> [etag]
+#       把 17 MB 的 catalog.json 建成 SQLite 索引（先写 <db>.tmp 再原子改名）
+#   ops-catalog serve <db.sqlite>
+#       按行 JSON 协议应答查询（由应用常驻拉起的子进程）
+#
+# 协议：每行一个 JSON 请求，一行一个 JSON 应答。
+#   {"cmd":"meta"}                       -> {ok, etag, count, built_at}
+#   {"cmd":"facets"}                     -> {ok, total, categories[{value,count}], kinds[{value,count}]}
+#   {"cmd":"installed","ids":[...]}      -> {ok}            （替换 only 过滤用的运行期已安装集合）
+#   {"cmd":"query","q":..,"sort":..,"category":..,"kind":..,"only":bool,"offset":n,"limit":n}
+#                                        -> {ok, total, offset, rows[{...}], took_ms}
+#   {"cmd":"ping"}                       -> {ok}
+
+const SCHEMA = "1"
+
+# ---------------- JSON 读取小工具（缺字段 / null 都不报错） ----------------
+
+jstr(h, path, def):
+    match (json_str_h(h, path)):
+        Ok(v) => return v
+        Err(_) => return def
+
+jint(h, path, def):
+    match (json_int_h(h, path)):
+        Ok(v) => return v
+        Err(_) => return def
+
+jbool(h, path):
+    match (json_bool_h(h, path)):
+        Ok(v) => return v
+        Err(_) => return false
+
+# ---------------- 应答构造 ----------------
+
+ok_ping() = json_obj_raw({"ok": "true"})
+
+err_json(msg) = json_obj_raw({"ok": "false", "error": json_quote(msg)})
+
+esc(s) = json_quote(s)
+
+# 行 -> JSON 对象（值都是 raw：文字要自己 quote，数字/布尔/标签数组本来就是合法 JSON）
+row_json(r):
+    m = Map<str>()
+    m["id"] = esc(r["id"])
+    m["name"] = esc(r["name"])
+    m["description"] = esc(r["description"])
+    m["author"] = esc(r["author"])
+    m["version"] = esc(r["version"])
+    m["category"] = esc(r["category"])
+    m["kind"] = esc(r["kind"])
+    m["license"] = esc(r["license"])
+    m["repo"] = esc(r["repo"])
+    m["installCommand"] = esc(r["install_command"])
+    m["installNote"] = esc(r["install_note"])
+    m["status"] = esc(r["status"])
+    m["verification"] = esc(r["verification"])
+    m["addedAt"] = esc(r["added_at"])
+    m["updatedAt"] = esc(r["updated_at"])
+    m["initials"] = esc(r["initials"])
+    m["thumb"] = esc(r["thumb"])
+    m["detail"] = esc(r["detail"])
+    m["stars"] = r["stars"]
+    if (r["installable"] == "1") => m["installable"] = "true"
+    else => m["installable"] = "false"
+    if (r["builtin"] == "1") => m["builtin"] = "true"
+    else => m["builtin"] = "false"
+    if (r["tags"] == "") => m["tags"] = "[]"
+    else => m["tags"] = r["tags"]
+    return json_obj_raw(m)
+
+# ---------------- 查询 ----------------
+
+# 把请求里的过滤条件拼成 WHERE（含参数）
+where_sql_of(h):
+    parts = List<str>()
+    qparams = List<str>()
+    q = jstr(h, "q", "").trim()
+    category = jstr(h, "category", "")
+    kind = jstr(h, "kind", "")
+    only = jbool(h, "only")
+    if (q != ""):
+        parts.push("instr(lower(haystack), lower(?)) > 0")
+        qparams.push(q)
+    if (category != ""):
+        parts.push("category = ?")
+        qparams.push(category)
+    if (kind != ""):
+        parts.push("kind = ?")
+        qparams.push(kind)
+    if (only):
+        parts.push("id IN (SELECT id FROM installed)")
+    sql = ""
+    if (parts.len() > 0):
+        sql = " WHERE " + parts.join(" AND ")
+    out = Map<str>()
+    out["sql"] = sql
+    return out
+
+cmd_query(db, h):
+    t0 = now_ms()
+    q = jstr(h, "q", "").trim()
+    sort = jstr(h, "sort", "relevance")
+    offset = jint(h, "offset", 0)
+    limit = jint(h, "limit", 60)
+    if (offset < 0) => offset = 0
+    if (limit < 1) => limit = 60
+    if (limit > 500) => limit = 500
+
+    w = where_sql_of(h)
+    where = w["sql"]
+    wparams = List<str>()
+
+    # 重新收集 WHERE 的参数（和 where 里的 ? 一一对应、同顺序）
+    q2 = q
+    category = jstr(h, "category", "")
+    kind = jstr(h, "kind", "")
+    only = jbool(h, "only")
+    if (q2 != "") => wparams.push(q2)
+    if (category != "") => wparams.push(category)
+    if (kind != "") => wparams.push(kind)
+
+    count_sql = "SELECT count(*) AS c FROM plugins" + where
+    crows = sql_query(db, count_sql, wparams)?
+    total = 0
+    if (crows.len() > 0) => total = crows[0]["c"].to_int()?
+
+    order = " ORDER BY stars DESC, name COLLATE NOCASE ASC, id ASC"
+    order_params = List<str>()
+    if (sort == "name"):
+        order = " ORDER BY name COLLATE NOCASE ASC, id ASC"
+    elif (sort == "newest"):
+        order = " ORDER BY added_at DESC, name COLLATE NOCASE ASC, id ASC"
+    elif (sort == "updated"):
+        order = " ORDER BY updated_at DESC, name COLLATE NOCASE ASC, id ASC"
+    elif (sort == "stars"):
+        order = " ORDER BY stars DESC, name COLLATE NOCASE ASC, id ASC"
+    elif (sort == "relevance" and q != ""):
+        order = " ORDER BY (CASE WHEN lower(name) LIKE lower(?) || '%' THEN 4 WHEN instr(lower(name), lower(?)) > 0 THEN 3 WHEN instr(lower(id), lower(?)) > 0 THEN 2 WHEN instr(lower(author), lower(?)) > 0 THEN 1 ELSE 0 END) DESC, stars DESC, name COLLATE NOCASE ASC, id ASC"
+        order_params.push(q)
+        order_params.push(q)
+        order_params.push(q)
+        order_params.push(q)
+
+    qparams = List<str>()
+    for p in wparams:
+        qparams.push(p)
+    for p in order_params:
+        qparams.push(p)
+
+    sql = "SELECT id,name,description,author,version,category,kind,license,repo,install_command,install_note,status,verification,added_at,updated_at,initials,thumb,detail,stars,installable,builtin,tags FROM plugins" + where + order
+    sql = sql + " LIMIT " + "{limit}" + " OFFSET " + "{offset}"
+    rows = sql_query(db, sql, qparams)?
+
+    row_jsons = List<str>()
+    for r in rows:
+        row_jsons.push(row_json(r))
+
+    took = now_ms() - t0
+    m = Map<str>()
+    m["ok"] = "true"
+    m["total"] = "{total}"
+    m["offset"] = "{offset}"
+    m["took_ms"] = "{took}"
+    m["rows"] = json_arr_raw(row_jsons)
+    return Ok(json_obj_raw(m))
+
+cmd_facets(db):
+    cats = List<str>()
+    rows = sql_query(db, "SELECT category AS v, count(*) AS c FROM plugins WHERE category != '' GROUP BY category ORDER BY c DESC, v ASC", List<str>())?
+    for r in rows:
+        m = Map<str>()
+        m["value"] = esc(r["v"])
+        m["count"] = r["c"]
+        cats.push(json_obj_raw(m))
+    kinds = List<str>()
+    rows2 = sql_query(db, "SELECT kind AS v, count(*) AS c FROM plugins WHERE kind != '' GROUP BY kind ORDER BY c DESC, v ASC", List<str>())?
+    for r in rows2:
+        m = Map<str>()
+        m["value"] = esc(r["v"])
+        m["count"] = r["c"]
+        kinds.push(json_obj_raw(m))
+    trows = sql_query(db, "SELECT count(*) AS c FROM plugins", List<str>())?
+    total = 0
+    if (trows.len() > 0) => total = trows[0]["c"].to_int()?
+    m = Map<str>()
+    m["ok"] = "true"
+    m["total"] = "{total}"
+    m["categories"] = json_arr_raw(cats)
+    m["kinds"] = json_arr_raw(kinds)
+    return Ok(json_obj_raw(m))
+
+cmd_meta(db):
+    rows = sql_query(db, "SELECT key, value FROM meta", List<str>())?
+    m = Map<str>()
+    for r in rows:
+        m[r["key"]] = esc(r["value"])
+    m["ok"] = "true"
+    return Ok(json_obj_raw(m))
+
+cmd_installed(db, h):
+    n = 0
+    match (json_len_h(h, "ids")):
+        Ok(v) => n = v
+        Err(_) => n = 0
+    ids = List<str>()
+    for i in 0..n:
+        v = jstr(h, "ids.{i}", "")
+        if (v != "") => ids.push(v)
+    sql_exec(db, "DELETE FROM installed", List<str>())?
+    if (ids.len() > 0):
+        sql_exec(db, "BEGIN", List<str>())?
+        for id in ids:
+            sql_exec(db, "INSERT OR IGNORE INTO installed (id) VALUES (?)", [id])?
+        sql_exec(db, "COMMIT", List<str>())?
+    m = Map<str>()
+    m["ok"] = "true"
+    return Ok(json_obj_raw(m))
+
+# ---------------- 请求分发 ----------------
+
+dispatch(db, line):
+    match (json_parse(line)):
+        Err(e) => return Ok(err_json("bad request json: " + e))
+        Ok(h) => return dispatch_parsed(db, h)
+
+dispatch_parsed(db, h):
+    cmd = jstr(h, "cmd", "")
+    if (cmd == "ping") => return Ok(ok_ping())
+    if (cmd == "meta") => return cmd_meta(db)
+    if (cmd == "facets") => return cmd_facets(db)
+    if (cmd == "installed") => return cmd_installed(db, h)
+    if (cmd == "query") => return cmd_query(db, h)
+    return Ok(err_json("unknown cmd: " + cmd))
+
+# ---------------- 建索引 ----------------
+
+build_index(json_path, db_path, etag):
+    t0 = now_ms()
+    text = read_file(json_path)?
+    h = json_parse(text)?
+    n = json_len_h(h, "plugins")?
+
+    tmp = db_path + ".tmp"
+    match (rm_file(tmp)):
+        Ok(_) => pass
+        Err(_) => pass
+    write_file(tmp, "")?
+    sql_exec(tmp, "PRAGMA synchronous=OFF", List<str>())?
+    sql_exec(tmp, "PRAGMA journal_mode=OFF", List<str>())?
+    sql_exec(tmp, "PRAGMA temp_store=MEMORY", List<str>())?
+    sql_exec(tmp, "CREATE TABLE plugins (pos INTEGER, id TEXT PRIMARY KEY, name TEXT, description TEXT, author TEXT, version TEXT, category TEXT, kind TEXT, license TEXT, repo TEXT, install_command TEXT, install_note TEXT, status TEXT, verification TEXT, added_at TEXT, updated_at TEXT, initials TEXT, thumb TEXT, detail TEXT, stars INTEGER, installable INTEGER, builtin INTEGER, tags TEXT, haystack TEXT)", List<str>())?
+    sql_exec(tmp, "CREATE INDEX idx_plugins_category ON plugins(category)", List<str>())?
+    sql_exec(tmp, "CREATE INDEX idx_plugins_kind ON plugins(kind)", List<str>())?
+    sql_exec(tmp, "CREATE INDEX idx_plugins_stars ON plugins(stars)", List<str>())?
+    sql_exec(tmp, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)", List<str>())?
+    sql_exec(tmp, "CREATE TABLE installed (id TEXT PRIMARY KEY)", List<str>())?
+
+    sql_exec(tmp, "BEGIN", List<str>())?
+    count = 0
+    for i in 0..n:
+        id = jstr(h, "plugins.{i}.id", "")
+        if (id == "") => continue
+        name = jstr(h, "plugins.{i}.name", "")
+        if (name == "") => name = id
+        desc = jstr(h, "plugins.{i}.description", "")
+        author = jstr(h, "plugins.{i}.author", "")
+        version = jstr(h, "plugins.{i}.version", "")
+        category = jstr(h, "plugins.{i}.category", "")
+        kind = jstr(h, "plugins.{i}.kind", "")
+        license = jstr(h, "plugins.{i}.license", "")
+        repo = jstr(h, "plugins.{i}.repo", "")
+        icmd = jstr(h, "plugins.{i}.installCommand", "")
+        inote = jstr(h, "plugins.{i}.installNote", "")
+        status = jstr(h, "plugins.{i}.status", "")
+        verification = jstr(h, "plugins.{i}.verificationStatus", "")
+        added = jstr(h, "plugins.{i}.addedAt", "")
+        updated = jstr(h, "plugins.{i}.repositoryUpdatedAt", "")
+        initials = jstr(h, "plugins.{i}.initials", "")
+        thumb = jstr(h, "plugins.{i}.previewThumbnail", "")
+        detail = jstr(h, "plugins.{i}.previewImage", "")
+        stars = 0
+        match (json_int_h(h, "plugins.{i}.stars")):
+            Ok(v) => stars = v
+            Err(_) => stars = 0
+        installable = 0
+        if (jbool(h, "plugins.{i}.installAvailable")) => installable = 1
+        builtin = 0
+        if (jstr(h, "plugins.{i}.sourceType", "") == "builtin") => builtin = 1
+
+        # 标签数组 -> JSON 文本
+        tn = 0
+        match (json_len_h(h, "plugins.{i}.tags")):
+            Ok(v) => tn = v
+            Err(_) => tn = 0
+        taglist = List<str>()
+        for ti in 0..tn:
+            tv = jstr(h, "plugins.{i}.tags.{ti}", "")
+            if (tv != "") => taglist.push(tv)
+        tags_json = json_arr(taglist)
+
+        hay = name + " " + id + " " + author + " " + kind + " " + category + " " + desc + " " + taglist.join(" ")
+
+        sql_exec(tmp, "INSERT INTO plugins (pos,id,name,description,author,version,category,kind,license,repo,install_command,install_note,status,verification,added_at,updated_at,initials,thumb,detail,stars,installable,builtin,tags,haystack) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ["{count}", id, name, desc, author, version, category, kind, license, repo, icmd, inote, status, verification, added, updated, initials, thumb, detail, "{stars}", "{installable}", "{builtin}", tags_json, hay])?
+        count = count + 1
+    sql_exec(tmp, "COMMIT", List<str>())?
+
+    build_ms = now_ms() - t0
+    sql_exec(tmp, "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)", [SCHEMA])?
+    sql_exec(tmp, "INSERT OR REPLACE INTO meta (key, value) VALUES ('etag', ?)", [etag])?
+    sql_exec(tmp, "INSERT OR REPLACE INTO meta (key, value) VALUES ('count', ?)", ["{count}"])?
+    sql_exec(tmp, "INSERT OR REPLACE INTO meta (key, value) VALUES ('built_at', ?)", ["{now_s()}"])?
+
+    # 原子替换：先删旧库再改名（同一文件系统内 rename 是原子的）
+    match (rm_file(db_path)):
+        Ok(_) => pass
+        Err(_) => pass
+    rc = exec(["mv", "-f", tmp, db_path])
+    match (rc):
+        Ok(_) => pass
+        Err(e) => return Err("rename failed: " + e)
+
+    m = Map<str>()
+    m["ok"] = "true"
+    m["count"] = "{count}"
+    m["took_ms"] = "{build_ms}"
+    return Ok(json_obj_raw(m))
+
+# ---------------- 入口 ----------------
+
+a = args()
+cmd = ""
+if (a.len() > 0) => cmd = a[0]
+
+if (cmd == "index"):
+    if (a.len() < 3):
+        print err_json("usage: ops-catalog index <catalog.json> <db.sqlite> [etag]")
+        exit(2)
+    etag = ""
+    if (a.len() > 3) => etag = a[3]
+    match (build_index(a[1], a[2], etag)):
+        Ok(msg) => print msg
+        Err(e) =>
+            print err_json(e)
+            exit(1)
+    exit(0)
+
+if (cmd == "serve"):
+    if (a.len() < 2):
+        print err_json("usage: ops-catalog serve <db.sqlite>")
+        exit(2)
+    db = a[1]
+    while (true):
+        line = input ""
+        if (line.trim() == "") => break
+        match (dispatch(db, line)):
+            Ok(resp) => print resp
+            Err(e) => print err_json(e)
+    exit(0)
+
+print err_json("usage: ops-catalog index|serve ...")
+exit(2)

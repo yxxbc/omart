@@ -13,3 +13,5 @@ omarchy-plugin-store
 packaging/*.tar.*
 packaging/pkg/
 packaging/src/
+tools/ops-catalog
+.fujine/
