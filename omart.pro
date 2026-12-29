@@ -40,7 +40,7 @@ RESOURCES += qml.qrc
 CATALOG_HELPER_SRC = $$PWD/tools/omart-catalog.c
 catalog_helper.target = $$OUT_PWD/omart-catalog
 catalog_helper.depends = $$CATALOG_HELPER_SRC
-catalog_helper.commands = cc -O2 -std=c99 $$shell_quote($$CATALOG_HELPER_SRC) -o $$shell_quote($$OUT_PWD/omart-catalog) $$QMAKE_LIBS_DYNLOAD
+catalog_helper.commands = cc -O2 -std=c99 -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L $$shell_quote($$CATALOG_HELPER_SRC) -o $$shell_quote($$OUT_PWD/omart-catalog) $$QMAKE_LIBS_DYNLOAD
 QMAKE_EXTRA_TARGETS += catalog_helper
 PRE_TARGETDEPS += $$OUT_PWD/omart-catalog
 

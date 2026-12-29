@@ -124,7 +124,7 @@ jobs:
           gh release create "v${V}" out/*.tar.gz out/manifest.json out/checksums.txt \
             --title "omart ${V}" --notes "Self-update via wmlUpdate; see README."
 
-      - name: Commit updates/manifest.json to master
+      - name: Commit updates/manifest.json to main
         run: |
           cp out/manifest.json updates/manifest.json
           git config user.name "github-actions[bot]"
