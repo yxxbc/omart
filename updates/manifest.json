@@ -3,25 +3,25 @@
   "app_id": "yxxbc.omart",
   "channel": "stable",
   "version": "0.4.0",
-  "published_at": "2026-12-29T00:37:53Z",
-  "notes": "Test release for the self-update integration.",
+  "published_at": "2026-12-29T01:08:11Z",
+  "notes": "omart 0.4.0",
   "assets": [
-    {
-      "name": "omart-0.4.0-linux-arm64.tar.gz",
-      "os": "linux",
-      "arch": "arm64",
-      "url": "omart-0.4.0-linux-arm64.tar.gz",
-      "sha256": "ad8e0a7abfde8a5933ef1fc0c4e46778735f866264ad9ce9757c5a084bba312d",
-      "size": 163,
-      "format": "tar.gz"
-    },
     {
       "name": "omart-0.4.0-linux-amd64.tar.gz",
       "os": "linux",
       "arch": "amd64",
-      "url": "omart-0.4.0-linux-amd64.tar.gz",
-      "sha256": "ad8e0a7abfde8a5933ef1fc0c4e46778735f866264ad9ce9757c5a084bba312d",
-      "size": 163,
+      "url": "https://github.com/yxxbc/omart/releases/download/v0.4.0/omart-0.4.0-linux-amd64.tar.gz",
+      "sha256": "9b9fa0df50ad557b670cfcf7f1b72c8a2238f57dc088fd86fea61999f55f741e",
+      "size": 8287655,
+      "format": "tar.gz"
+    },
+    {
+      "name": "omart-0.4.0-linux-arm64.tar.gz",
+      "os": "linux",
+      "arch": "arm64",
+      "url": "https://github.com/yxxbc/omart/releases/download/v0.4.0/omart-0.4.0-linux-arm64.tar.gz",
+      "sha256": "d856db911899a2d0d149a901dc00a08a41b1e548d0d64fbd547507658a138c89",
+      "size": 7568407,
       "format": "tar.gz"
     }
   ]
