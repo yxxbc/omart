@@ -249,6 +249,8 @@ int main(int argc, char *argv[])
     // Hidden helpers for QA: open a dialog at startup, and non-GUI settings/update checks.
     QCommandLineOption dialogOpt(QStringLiteral("dialog"), QStringLiteral("Open a dialog at startup: settings or updates"), QStringLiteral("name"));
     QCommandLineOption setSettingOpt(QStringLiteral("set-setting"), QStringLiteral("Write a setting (key=value), then exit"), QStringLiteral("key=value"));
+    QCommandLineOption appUpdateInfoOpt(QStringLiteral("app-update-info"), QStringLiteral("Print the app self-update state (install kind, latest, action) and exit"));
+    QCommandLineOption applyAppUpdateOpt(QStringLiteral("apply-app-update"), QStringLiteral("Check and run the app self-update headlessly, then exit"));
     QCommandLineOption dumpSettingsOpt(QStringLiteral("dump-settings"), QStringLiteral("Print settings and data info as JSON, then exit"));
     QCommandLineOption checkUpdatesOpt(QStringLiteral("check-updates"), QStringLiteral("Run the update check headlessly, print JSON, then exit"));
     QCommandLineOption updateAllOpt(QStringLiteral("update-all"), QStringLiteral("Run the update check, then update every outdated plugin, print JSON"));
@@ -279,6 +281,8 @@ int main(int argc, char *argv[])
     parser.addOption(updateAllOpt);
     parser.addOption(resetIndexOpt);
     parser.addOption(versionCompareOpt);
+    parser.addOption(appUpdateInfoOpt);
+    parser.addOption(applyAppUpdateOpt);
     parser.process(app);
 
     if (parser.isSet(installOpt)) {
@@ -453,8 +457,57 @@ int main(int argc, char *argv[])
         root.insert(QStringLiteral("latestAppVersion"), updates.latestAppVersion());
         root.insert(QStringLiteral("appUpdateUrl"), updates.appUpdateUrl());
         root.insert(QStringLiteral("appUpdateError"), updates.appUpdateError());
+        root.insert(QStringLiteral("installKind"), updates.installKind());
+        root.insert(QStringLiteral("installOwner"), updates.installOwner());
+        root.insert(QStringLiteral("applyAction"), updates.applyAction());
+        root.insert(QStringLiteral("asset"), updates.appUpdateAsset());
         printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
         return 0;
+    }
+
+    // 隐藏 helper：只打印自身更新状态（安装方式、最新版本、动作标签）。
+    if (parser.isSet(appUpdateInfoOpt)) {
+        QEventLoop loop;
+        QObject::connect(&updates, &UpdateService::checkFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        updates.checkNow();
+        if (updates.checking())
+            loop.exec();
+        printf("%s\n", QJsonDocument(QJsonObject::fromVariantMap(updates.appUpdateInfo())).toJson(QJsonDocument::Indented).constData());
+        return 0;
+    }
+
+    // 隐藏 helper：检查 + 执行自身更新（包 / git / 独立二进制），打印日志。
+    if (parser.isSet(applyAppUpdateOpt)) {
+        QEventLoop loop;
+        bool finished = false;
+        bool ok = false;
+        QObject::connect(&updates, &UpdateService::checkFinished, &loop, [&]() {
+            updates.applyAppUpdate();
+        });
+        QObject::connect(&updates, &UpdateService::applyFinished, &loop, [&](bool success, const QString &) {
+            finished = true;
+            ok = success;
+            loop.quit();
+        });
+        QTimer::singleShot(300000, &loop, &QEventLoop::quit);
+        updates.checkNow();
+        if (updates.checking() && !finished)
+            loop.exec();
+        // 「打开release页」这种不走 applyFinished 的路径：如果 check 完没触发 apply，直接调一次。
+        if (!finished && !updates.applying() && updates.installKind() != QLatin1String("unknown"))
+            updates.applyAppUpdate();
+        QJsonObject root;
+        root.insert(QStringLiteral("installKind"), updates.installKind());
+        root.insert(QStringLiteral("installOwner"), updates.installOwner());
+        root.insert(QStringLiteral("appUpdateAvailable"), updates.appUpdateAvailable());
+        root.insert(QStringLiteral("latestAppVersion"), updates.latestAppVersion());
+        root.insert(QStringLiteral("applyAction"), updates.applyAction());
+        root.insert(QStringLiteral("finished"), finished);
+        root.insert(QStringLiteral("ok"), ok);
+        root.insert(QStringLiteral("applyLog"), updates.applyLog());
+        printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
+        return ok ? 0 : 1;
     }
 
     // 隐藏 helper：无界面“检查 + 全部更新”，打印结果（验证 updateAll → omarchy plugin update）。

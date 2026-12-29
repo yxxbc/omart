@@ -377,6 +377,19 @@ Item {
                                     color: updates.appUpdateAvailable ? theme.colors.accent : theme.colors.fgDim
                                     font.pixelSize: Math.max(9, theme.textSize - 1)
                                 }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: updates.installKind === "package"
+                                          ? qsTr("Installed as package %1 — updates come from omarchy update").arg(updates.installOwner)
+                                          : updates.installKind === "git"
+                                            ? qsTr("Git checkout: %1 — updates pull, rebuild and restart").arg(updates.installOwner)
+                                            : updates.installKind === "standalone"
+                                              ? qsTr("Standalone binary in %1").arg(updates.installOwner)
+                                              : qsTr("Install kind unknown")
+                                    color: theme.colors.fgDim
+                                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                                    elide: Text.ElideMiddle
+                                }
                             }
                             Text {
                                 visible: updates.latestAppVersion.length > 0 || updates.appUpdateAvailable
@@ -388,11 +401,19 @@ Item {
                                 font.bold: updates.appUpdateAvailable
                             }
                             Btn {
+                                objectName: "appUpdateButton"
                                 primary: true
-                                label: qsTr("Download")
-                                visible: updates.appUpdateAvailable
-                                enabled: updates.appUpdateUrl.length > 0
-                                onClicked: settings.openUrl(updates.appUpdateUrl)
+                                label: updates.applying
+                                       ? qsTr("Updating…")
+                                       : (updates.appUpdateAvailable ? updates.applyAction : qsTr("Open release page"))
+                                visible: updates.appUpdateAvailable || updates.applying
+                                enabled: !updates.applying
+                                onClicked: {
+                                    if (updates.appUpdateAvailable && updates.applyAction !== qsTr("Open release page"))
+                                        updates.applyAppUpdate();
+                                    else if (updates.appUpdateUrl.length > 0)
+                                        settings.openUrl(updates.appUpdateUrl);
+                                }
                             }
                         }
                         Hint {
@@ -412,6 +433,34 @@ Item {
                                      && updates.latestAppVersion.length === 0
                                      && (updates.checking || updates.lastChecked.length === 0)
                             text: updates.checking ? qsTr("Checking the release feed…") : qsTr("Not checked yet.")
+                        }
+                        // 自身更新日志（applyAppUpdate 的步骤输出）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            visible: updates.applyLog.length > 0
+                            radius: Math.min(4, theme.radius)
+                            color: theme.colors.bg
+                            border.width: 1
+                            border.color: theme.colors.border
+                            implicitHeight: Math.min(160, applyLogText.implicitHeight + 16)
+                            Flickable {
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                clip: true
+                                contentHeight: applyLogText.implicitHeight
+                                boundsBehavior: Flickable.StopAtBounds
+                                TextEdit {
+                                    id: applyLogText
+                                    width: parent.width
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: updates.applyLog
+                                    color: theme.colors.fgMuted
+                                    font.family: Qt.platform.os === "osx" ? "Menlo" : "monospace"
+                                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
                         }
                     }
                 }

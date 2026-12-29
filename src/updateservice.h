@@ -41,12 +41,34 @@ class UpdateService : public QObject {
     Q_PROPERTY(int updateTotal READ updateTotal NOTIFY updateProgressChanged)
     Q_PROPERTY(int updateDone READ updateDone NOTIFY updateProgressChanged)
     Q_PROPERTY(QString updateCurrent READ updateCurrent NOTIFY updateProgressChanged)
+    Q_PROPERTY(QString installKind READ installKind NOTIFY installInfoChanged)
+    Q_PROPERTY(QString installOwner READ installOwner NOTIFY installInfoChanged)
+    Q_PROPERTY(bool applying READ applying NOTIFY applyChanged)
+    Q_PROPERTY(QString applyLog READ applyLog NOTIFY applyLogChanged)
+    Q_PROPERTY(QString applyAction READ applyAction NOTIFY appUpdateChanged)
+    Q_PROPERTY(QString appUpdateAsset READ appUpdateAsset NOTIFY appUpdateChanged)
 
 public:
     // 插件扫描 worker 的返回值（public 只是为了让 cpp 里的自由函数能用到）。
     struct ScanResult {
         QVariantList plugins;
         QString error;
+    };
+    // git 检出安装：app 更新检查是在 origin 上比 HEAD 与 FETCH_HEAD。
+    struct GitAppCheckResult {
+        bool ok = false;
+        QString head;
+        QString remote;
+        QString url;
+        QString error;
+    };
+    // 自身更新（包 / git 检出 / 独立二进制）的 worker 返回值。
+    struct AppApplyResult {
+        bool ok = false;
+        QString error;
+        QString log;
+        bool relaunch = false;
+        QString newVersion;
     };
 
     UpdateService(InstalledService *installed, Installer *installer, SettingsStore *settings, Http *http,
@@ -72,6 +94,19 @@ public:
     Q_INVOKABLE void updateAll();
     Q_INVOKABLE QString currentAppVersion() const;
 
+    QString installKind() const { return m_installKind; }
+    QString installOwner() const { return m_installOwner; }
+    bool applying() const { return m_applying; }
+    QString applyLog() const { return m_applyLog; }
+    QString applyAction() const;
+    QString appUpdateAsset() const { return m_assetName; }
+
+    // 自身更新：按安装方式分派（包 → omarchy update 终端；git 检出 → pull+重建+重启；
+    // 独立二进制 → 下载 release 资产、校验 sha256、替换后重启）。
+    Q_INVOKABLE void applyAppUpdate();
+    Q_INVOKABLE void restartApp();
+    Q_INVOKABLE QVariantMap appUpdateInfo() const;
+
     // candidate 是否比 current 新（"v" 前缀、空白都容忍；解析不了当 false）。
     static bool versionIsNewer(const QString &candidate, const QString &current);
 
@@ -82,11 +117,23 @@ signals:
     void updateProgressChanged();
     void updatesFinished(int succeeded, int failed);
     void checkFinished();
+    void installInfoChanged();
+    void applyChanged();
+    void applyLogChanged();
+    void applyFinished(bool ok, const QString &message);
 
 private:
     void startPluginScan();
     void startAppCheck();
+    void startGitAppCheck();
     void parseAppFeed(const QByteArray &body);
+    void detectInstall();
+    void applyGitUpdate();
+    void applyStandaloneUpdate();
+    void applyPackageUpdate();
+    void finishApply(bool ok, const QString &message);
+    void appendApplyLog(const QString &line);
+    void relaunch();
     void maybeFinishCheck();
     void onInstallerFinished(const QString &id, bool ok, const QString &message);
     void startNextUpdate();
@@ -118,4 +165,15 @@ private:
     QStringList m_updateQueue;
 
     QFutureWatcherBase *m_scanWatcher = nullptr;
+    QFutureWatcherBase *m_gitCheckWatcher = nullptr;
+    QFutureWatcherBase *m_applyWatcher = nullptr;
+
+    QString m_installKind = QStringLiteral("unknown");   // package | git | standalone | unknown
+    QString m_installOwner;                              // 包名或检出目录
+    bool m_applying = false;
+    QString m_applyLog;
+    // standalone：发布 feed 里为当前平台挑中的资产及其 .sha256
+    QString m_assetName;
+    QString m_assetUrl;
+    QString m_assetShaUrl;
 };
