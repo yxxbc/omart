@@ -11,19 +11,19 @@
 
 #include "catalogentry.h"
 
-// 目录的磁盘索引：对接外部助手 `ops-catalog`（Fujine 写的原生小程序，
-// 内置 SQLite；源码在 tools/ops-catalog.fj，编译器生成的 C 在 tools/ops-catalog.c）。
+// 目录的磁盘索引：对接外部助手 `omart-catalog`（Fujine 写的原生小程序，
+// 内置 SQLite；源码在 tools/omart-catalog.fj，编译器生成的 C 在 tools/omart-catalog.c）。
 //
 // 助手有两种用法（行 JSON 协议，一问一答）：
-//   ops-catalog index <catalog.json> <db.sqlite> [--etag <etag>]
+//   omart-catalog index <catalog.json> <db.sqlite> [--etag <etag>]
 //       解析 JSON 建库（写 <db>.tmp 再 rename，原子替换），打印 {"ok":...,"count":...}
-//   ops-catalog serve <db.sqlite>
+//   omart-catalog serve <db.sqlite>
 //       常驻进程，从 stdin 读请求行，stdout 回一行 JSON：
 //       meta / facets / installed / query / ping
 //
 // 这里用 QProcess 常驻 `serve` 子进程，同步发一行收一行（超时 3 秒，出错自动重启
-// 一次）。助手路径：环境变量 OMARCHY_PLUGIN_STORE_CATALOG_HELPER → 可执行文件旁的
-// ops-catalog → PATH 里的 ops-catalog。数据库在 CacheLocation/catalog.sqlite。
+// 一次）。助手路径：环境变量 OMART_CATALOG_HELPER → 可执行文件旁的
+// omart-catalog → PATH 里的 omart-catalog。数据库在 CacheLocation/catalog.sqlite。
 class CatalogHelper : public QObject {
     Q_OBJECT
 public:
@@ -76,7 +76,7 @@ public:
                       bool onlyInstalled, int offset, int limit);
     bool ping();
 
-    // worker 线程里同步跑 `ops-catalog index ...`（会阻塞，不能在界面线程调）。
+    // worker 线程里同步跑 `omart-catalog index ...`（会阻塞，不能在界面线程调）。
     static IndexResult indexFile(const QString &jsonPath, const QString &dbPath, const QString &etag);
 
     // --bench：往返次数与总耗时

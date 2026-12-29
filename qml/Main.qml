@@ -10,7 +10,7 @@ ApplicationWindow {
     height: 900
     minimumWidth: 1040
     minimumHeight: 660
-    title: qsTr("Omarchy 插件商店")
+    title: qsTr("omart")
     color: theme.background
 
     // ---------------------------------------------------------------- state
@@ -45,25 +45,29 @@ ApplicationWindow {
     readonly property int fsTitle: theme.textSize + 10
 
     // Single-key shortcuts are off while the search field has the keyboard.
-    readonly property bool typing: searchInput.activeFocus
+    readonly property bool typing: searchInput.activeFocus || settingsDialog.opened || updatesDialog.opened
 
     readonly property var shortcutList: [
-        { keys: "Ctrl+F  /", action: qsTr("聚焦搜索框并全选") },
-        { keys: "↑ ↓ ← →", action: qsTr("移动选中的卡片") },
-        { keys: "Home  End", action: qsTr("第一张 / 最后一张") },
-        { keys: "PageUp  PageDown", action: qsTr("翻一页") },
-        { keys: "Enter  Space", action: qsTr("打开选中卡片的详情") },
-        { keys: "Space  Enter", action: qsTr("详情有焦点时：安装") },
-        { keys: "Esc", action: qsTr("清除搜索 / 关闭详情 / 回到网格") },
-        { keys: "Ctrl+R", action: qsTr("刷新列表") },
-        { keys: "Ctrl+1  Ctrl+2", action: qsTr("社区目录 / 官方注册表") },
-        { keys: "?", action: qsTr("显示或隐藏本页") },
-        { keys: "Q", action: qsTr("退出（输入时用 Ctrl+Q）") }
+        { keys: "Ctrl+F  /", action: qsTr("Focus the search field and select all") },
+        { keys: "↑ ↓ ← →", action: qsTr("Move the selected card") },
+        { keys: "Home  End", action: qsTr("First / last card") },
+        { keys: "PageUp  PageDown", action: qsTr("Move one page") },
+        { keys: "Enter  Space", action: qsTr("Open the selected plugin's card") },
+        { keys: "Space  Enter", action: qsTr("Detail card focused: install") },
+        { keys: "Tab", action: qsTr("In the detail card: move focus to the preview image and back") },
+        { keys: "+ − 0 1", action: qsTr("Preview image focused: zoom in / out / fit / 100%") },
+        { keys: "Esc", action: qsTr("Clear search / close the card / back to the grid") },
+        { keys: "Ctrl+R", action: qsTr("Refresh the list") },
+        { keys: "Ctrl+1  Ctrl+2", action: qsTr("Community catalog / official registry") },
+        { keys: "Ctrl+,", action: qsTr("Settings") },
+        { keys: "Ctrl+U", action: qsTr("Updates") },
+        { keys: "?", action: qsTr("Show or hide this sheet") },
+        { keys: "Q", action: qsTr("Quit (Ctrl+Q while typing)") }
     ]
 
     readonly property var sortOptions: source === "registry"
-        ? [["downloads", "下载量"], ["trending", "趋势"], ["rating", "评分"], ["updated", "最近更新"], ["newest", "最新发布"], ["name", "名称"]]
-        : [["relevance", "相关度"], ["stars", "星标"], ["newest", "最新收录"], ["updated", "最近更新"], ["name", "名称"]]
+        ? [["downloads", qsTr("Downloads")], ["trending", qsTr("Trending")], ["rating", qsTr("Rating")], ["updated", qsTr("Updated")], ["newest", qsTr("Newest")], ["name", qsTr("Name")]]
+        : [["relevance", qsTr("Relevance")], ["stars", qsTr("Stars")], ["newest", qsTr("Newest")], ["updated", qsTr("Updated")], ["name", qsTr("Name")]]
 
     readonly property var categoryList: {
         var cs = source === "registry" ? registry.categories : catalog.categories;
@@ -88,8 +92,10 @@ ApplicationWindow {
     }
 
     // ------------------------------------------------------- keyboard shortcuts
-    Shortcut { sequence: "?"; enabled: !root.typing; onActivated: root.toggleHelp() }
-    Shortcut { sequence: "Q"; enabled: !root.typing; onActivated: Qt.quit() }
+    // The single-key shortcuts (`?`, `Q`) live in rootItem's Keys.onPressed
+    // below, next to `/`: a QML Shortcut whose `enabled` flag is toggled while
+    // the search field is typing does not come back in Qt 6, and the Keys
+    // handler also works while the floating card or its image owns the focus.
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "Meta+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+F"; onActivated: root.focusSearch() }
@@ -100,6 +106,19 @@ ApplicationWindow {
     Shortcut { sequence: "Meta+1"; onActivated: root.setSource("catalog") }
     Shortcut { sequence: "Ctrl+2"; onActivated: root.setSource("registry") }
     Shortcut { sequence: "Meta+2"; onActivated: root.setSource("registry") }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
+    Shortcut { sequence: "Ctrl+U"; onActivated: updatesDialog.open() }
+
+    // The floating card is modal: as soon as it is on screen the keyboard
+    // belongs to it (Space/Enter then runs its main action, Esc closes it).
+    onDetailOpenChanged: {
+        if (detailOpen) {
+            Qt.callLater(function() {
+                if (root.detailOpen)
+                    detailPane.forceActiveFocus();
+            });
+        }
+    }
 
     // ---------------------------------------------------------------- logic
     function setSource(s) {
@@ -133,11 +152,15 @@ ApplicationWindow {
     }
 
     function closeDetail() {
-        // Closing from inside the pane (Esc / Tab focus) hands the keyboard back to the grid.
-        var refocus = detailPane.activeFocus;
+        var wasOpen = detailOpen;
+        // Tell the overlay first: it holds itself up for the fade-out while
+        // the detail state below is being cleared.
+        if (wasOpen)
+            detailOverlay.close();
         detailRow = -1;
         detail = ({});
-        if (refocus)
+        // Closing the card hands the keyboard back to the grid.
+        if (wasOpen)
             focusGrid();
     }
 
@@ -158,6 +181,7 @@ ApplicationWindow {
             return;
         detailRow = row;
         detail = d;
+        detailOverlay.open();
         if (grid.currentIndex !== row)
             grid.currentIndex = row;
         if (source === "registry" && d.publisher && d.name)
@@ -188,12 +212,15 @@ ApplicationWindow {
     function focusSearch() {
         if (help.opened)
             help.close();
+        // The search field sits behind the floating card's scrim.
+        if (detailOpen)
+            closeDetail();
         searchInput.forceActiveFocus();
         searchInput.selectAll();
     }
 
     // Focus rule: the search field owns the keyboard at startup, Esc hands it
-    // to the grid; Esc in the grid closes the detail pane.
+    // to the grid; Esc in the grid (or in the floating card) closes the card.
     function focusGrid() {
         if (grid.count <= 0)
             return;
@@ -223,7 +250,7 @@ ApplicationWindow {
         detail = merged;
     }
 
-    // Close the detail pane when its plugin is no longer part of the result
+    // Close the detail card when its plugin is no longer part of the result
     // set (search / category / kind / filter change); a refresh of the same
     // list keeps it open because the row still maps to the same plugin.
     function recheckDetail() {
@@ -350,7 +377,7 @@ ApplicationWindow {
     Connections {
         target: installer
         function onFinished(id, ok, message) {
-            root.showToast(ok ? (qsTr("完成: ") + id) : (qsTr("失败: ") + message));
+            root.showToast(ok ? (qsTr("Done: ") + id) : (qsTr("Failed: ") + message));
             root.refreshDetail();
         }
     }
@@ -402,9 +429,15 @@ ApplicationWindow {
         // Keys that reach here were not handled by the focused item, so typing,
         // IME and cursor movement inside the search field stay untouched.
         Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Slash && !root.typing
-                    && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0) {
+            var plain = (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0;
+            if (event.key === Qt.Key_Slash && !root.typing && plain) {
                 root.focusSearch();
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Question && !root.typing) {
+                root.toggleHelp();
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Q && !root.typing && plain) {
+                Qt.quit();
                 event.accepted = true;
             } else if (event.key === Qt.Key_Escape) {
                 if (root.detailOpen) {
@@ -439,7 +472,7 @@ ApplicationWindow {
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
-                            text: qsTr("Omarchy 插件商店")
+                            text: qsTr("omart")
                             color: theme.colors.fg
                             font.pixelSize: root.fsBrand
                             font.bold: true
@@ -461,7 +494,7 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             spacing: 2
                             Repeater {
-                                model: [["catalog", qsTr("社区目录")], ["registry", qsTr("官方注册表")]]
+                                model: [["catalog", qsTr("Community Catalog")], ["registry", qsTr("Official Registry")]]
                                 Rectangle {
                                     width: tabText.implicitWidth + 22
                                     height: 28
@@ -488,9 +521,13 @@ ApplicationWindow {
                         }
                     }
 
-                    // search
+                    // search (340 px normally; it is the only shrinkable item in
+                    // this row, so it gives way at the minimum window width)
                     Rectangle {
+                        Layout.fillWidth: true
                         Layout.preferredWidth: 340
+                        Layout.maximumWidth: 340
+                        Layout.minimumWidth: 180
                         Layout.preferredHeight: 36
                         radius: theme.radius
                         color: theme.colors.card
@@ -525,7 +562,7 @@ ApplicationWindow {
                             anchors.leftMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
                             visible: searchInput.text.length === 0
-                            text: qsTr("搜索插件、作者、标签…")
+                            text: qsTr("Search plugins, authors, tags…")
                             color: theme.colors.fgDim
                             font.pixelSize: root.fsBody
                         }
@@ -558,7 +595,7 @@ ApplicationWindow {
                     ComboBox {
                         id: sortBox
                         objectName: "sortBox"
-                        Layout.preferredWidth: 128
+                        Layout.preferredWidth: 140
                         Layout.preferredHeight: 36
                         model: root.sortOptions.map(function(o) { return o[1] })
                         onActivated: function(index) { root.sortKey = root.sortOptions[index][0] }
@@ -626,6 +663,83 @@ ApplicationWindow {
                         }
                     }
 
+                    // settings + updates buttons
+                    Row {
+                        spacing: 6
+                        Layout.alignment: Qt.AlignVCenter
+
+                        Rectangle {
+                            objectName: "updatesButton"
+                            width: 36
+                            height: 36
+                            radius: theme.radius
+                            color: updatesBtnMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
+                            border.width: 1
+                            border.color: updatesBtnMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
+                            Text {
+                                anchors.centerIn: parent
+                                text: "⟳"
+                                color: updatesBtnMouse.containsMouse ? theme.colors.fg : theme.colors.fgMuted
+                                font.pixelSize: root.fsBrand
+                            }
+                            Rectangle {
+                                readonly property int badgeCount: updates.pluginUpdatesCount + (updates.appUpdateAvailable ? 1 : 0)
+                                visible: badgeCount > 0
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.rightMargin: -4
+                                anchors.topMargin: -4
+                                width: 16
+                                height: 16
+                                radius: 8
+                                color: theme.colors.accent
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: String(parent.badgeCount)
+                                    color: theme.colors.accentText
+                                    font.pixelSize: Math.max(9, theme.textSize - 3)
+                                    font.bold: true
+                                }
+                            }
+                            MouseArea {
+                                id: updatesBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: updatesDialog.open()
+                            }
+                            ToolTip.visible: updatesBtnMouse.containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: qsTr("Updates (Ctrl+U)")
+                        }
+
+                        Rectangle {
+                            objectName: "settingsButton"
+                            width: 36
+                            height: 36
+                            radius: theme.radius
+                            color: settingsBtnMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
+                            border.width: 1
+                            border.color: settingsBtnMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
+                            Text {
+                                anchors.centerIn: parent
+                                text: "⚙"
+                                color: settingsBtnMouse.containsMouse ? theme.colors.fg : theme.colors.fgMuted
+                                font.pixelSize: root.fsBrand
+                            }
+                            MouseArea {
+                                id: settingsBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: settingsDialog.open()
+                            }
+                            ToolTip.visible: settingsBtnMouse.containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: qsTr("Settings (Ctrl+,)")
+                        }
+                    }
+
                     // installed count / filter chip (catalog only)
                     Rectangle {
                         Layout.preferredHeight: 36
@@ -640,7 +754,7 @@ ApplicationWindow {
                         Text {
                             id: installedText
                             anchors.centerIn: parent
-                            text: qsTr("已安装 ") + installed.count
+                            text: qsTr("Installed ") + installed.count
                             color: theme.colors.fg
                             font.pixelSize: root.fsMeta
                         }
@@ -682,7 +796,7 @@ ApplicationWindow {
                         spacing: 2
                         clip: true
                         model: {
-                            var all = [{ value: "", label: qsTr("全部"), count: root.activeTotal }];
+                            var all = [{ value: "", label: qsTr("All"), count: root.activeTotal }];
                             var cs = root.categoryList;
                             for (var i = 0; i < cs.length; ++i)
                                 all.push(cs[i]);
@@ -741,7 +855,8 @@ ApplicationWindow {
                     }
                 }
 
-                // centre column
+                // centre column: the grid uses the whole width, the detail is
+                // an overlay on top of the window (see detailOverlay below)
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -776,7 +891,7 @@ ApplicationWindow {
                                         border.color: theme.colors.accent
                                         Text {
                                             anchors.centerIn: parent
-                                            text: qsTr("清除类型 ✕ ")
+                                            text: qsTr("Clear kind ✕ ")
                                             color: theme.colors.fg
                                             font.pixelSize: root.fsSmall
                                         }
@@ -819,251 +934,207 @@ ApplicationWindow {
                             }
                         }
 
-                        // grid + detail
-                        RowLayout {
+                        // the grid (full width)
+                        Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            spacing: 0
 
-                            Item {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
+                            GridView {
+                                id: grid
+                                objectName: "grid"
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                clip: true
+                                cacheBuffer: 400
+                                model: root.activeModel
+                                interactive: true
+                                keyNavigationEnabled: true
+                                activeFocusOnTab: true
+                                cellWidth: Math.max(230, Math.floor((width - 8) / Math.max(2, Math.floor((width + 8) / 272))))
+                                // the text block below the thumbnail grows with the desktop text size
+                                cellHeight: Math.round(cellWidth * 0.54) + Math.round(theme.textSize * 6.7) + 33
 
-                                GridView {
-                                    id: grid
-                                    objectName: "grid"
-                                    anchors.fill: parent
-                                    anchors.margins: 10
-                                    clip: true
-                                    cacheBuffer: 400
-                                    model: root.activeModel
-                                    interactive: true
-                                    keyNavigationEnabled: true
-                                    activeFocusOnTab: true
-                                    cellWidth: Math.max(230, Math.floor((width - 8) / Math.max(2, Math.floor((width + 8) / 272))))
-                                    // the text block below the thumbnail grows with the desktop text size
-                                    cellHeight: Math.round(cellWidth * 0.54) + Math.round(theme.textSize * 6.7) + 33
+                                ScrollBar.vertical: SlimScrollBar { }
 
-                                    ScrollBar.vertical: SlimScrollBar { }
+                                onCountChanged: {
+                                    if (count > 0 && currentIndex < 0)
+                                        currentIndex = 0;
+                                    else if (currentIndex >= count)
+                                        currentIndex = count - 1;
+                                }
+                                onCurrentIndexChanged: {
+                                    if (currentIndex >= 0 && currentIndex < count)
+                                        positionViewAtIndex(currentIndex, GridView.Contain);
+                                }
 
-                                    onCountChanged: {
-                                        if (count > 0 && currentIndex < 0)
-                                            currentIndex = 0;
-                                        else if (currentIndex >= count)
-                                            currentIndex = count - 1;
-                                    }
-                                    onCurrentIndexChanged: {
-                                        if (currentIndex >= 0 && currentIndex < count)
-                                            positionViewAtIndex(currentIndex, GridView.Contain);
-                                    }
-
-                                    Keys.onPressed: function(event) {
-                                        var n = grid.count;
-                                        if (n <= 0)
-                                            return;
-                                        var cur = grid.currentIndex < 0 ? 0 : grid.currentIndex;
-                                        var cols = Math.max(1, Math.floor(grid.width / grid.cellWidth));
-                                        var rows = Math.max(1, Math.floor(grid.height / grid.cellHeight));
-                                        if (event.key === Qt.Key_Home) {
-                                            root.moveGridCursor(0);
-                                            event.accepted = true;
-                                        } else if (event.key === Qt.Key_End) {
-                                            root.moveGridCursor(n - 1);
-                                            event.accepted = true;
-                                        } else if (event.key === Qt.Key_PageDown) {
-                                            root.moveGridCursor(cur + cols * rows);
-                                            event.accepted = true;
-                                        } else if (event.key === Qt.Key_PageUp) {
-                                            root.moveGridCursor(cur - cols * rows);
-                                            event.accepted = true;
-                                        }
-                                    }
-                                    Keys.onReturnPressed: function(event) {
-                                        root.openCurrent();
+                                Keys.onPressed: function(event) {
+                                    var n = grid.count;
+                                    if (n <= 0)
+                                        return;
+                                    var cur = grid.currentIndex < 0 ? 0 : grid.currentIndex;
+                                    var cols = Math.max(1, Math.floor(grid.width / grid.cellWidth));
+                                    var rows = Math.max(1, Math.floor(grid.height / grid.cellHeight));
+                                    if (event.key === Qt.Key_Home) {
+                                        root.moveGridCursor(0);
+                                        event.accepted = true;
+                                    } else if (event.key === Qt.Key_End) {
+                                        root.moveGridCursor(n - 1);
+                                        event.accepted = true;
+                                    } else if (event.key === Qt.Key_PageDown) {
+                                        root.moveGridCursor(cur + cols * rows);
+                                        event.accepted = true;
+                                    } else if (event.key === Qt.Key_PageUp) {
+                                        root.moveGridCursor(cur - cols * rows);
                                         event.accepted = true;
                                     }
-                                    Keys.onEnterPressed: function(event) {
-                                        root.openCurrent();
-                                        event.accepted = true;
-                                    }
-                                    Keys.onSpacePressed: function(event) {
-                                        root.openCurrent();
-                                        event.accepted = true;
-                                    }
-                                    Keys.onEscapePressed: function(event) {
-                                        if (root.detailOpen)
-                                            root.closeDetail();
-                                        event.accepted = true;
-                                    }
+                                }
+                                Keys.onReturnPressed: function(event) {
+                                    root.openCurrent();
+                                    event.accepted = true;
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    root.openCurrent();
+                                    event.accepted = true;
+                                }
+                                Keys.onSpacePressed: function(event) {
+                                    root.openCurrent();
+                                    event.accepted = true;
+                                }
+                                Keys.onEscapePressed: function(event) {
+                                    if (root.detailOpen)
+                                        root.closeDetail();
+                                    event.accepted = true;
+                                }
 
-                                    delegate: Item {
-                                        width: grid.cellWidth
-                                        height: grid.cellHeight
+                                delegate: Item {
+                                    width: grid.cellWidth
+                                    height: grid.cellHeight
 
-                                        Card {
-                                            anchors.fill: parent
-                                            anchors.margins: 6
-                                            title: model.name
-                                            subtitle: model.summary
-                                            author: model.author
-                                            kindLabel: model.kind
-                                            installed: model.installed
-                                            installable: model.installable
-                                            thumbnail: model.thumbnail
-                                            initials: model.initials
-                                            stars: model.stars
-                                            downloads: model.downloads
-                                            rating: model.rating
-                                            selected: grid.currentIndex === index
-                                            opened: root.detailRow === index && root.detailOpen
-                                            busy: installer.busy && installer.busyId === model.id
-                                            onActivated: root.activateCard(index)
-                                        }
-                                    }
-
-                                    footer: Item {
-                                        width: grid.width
-                                        height: root.source === "registry" && registry.more ? 60 : 0
-                                        visible: height > 0
-
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: 160
-                                            height: 36
-                                            radius: theme.radius
-                                            color: moreMouse.containsMouse ? theme.colors.accentHover : theme.colors.accent
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: registry.loading ? qsTr("加载中…") : qsTr("加载更多")
-                                                color: theme.colors.accentText
-                                                font.pixelSize: root.fsBody
-                                                font.bold: true
-                                            }
-                                            MouseArea {
-                                                id: moreMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: registry.loadMore()
-                                            }
-                                        }
+                                    Card {
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        title: model.name
+                                        subtitle: model.summary
+                                        author: model.author
+                                        kindLabel: model.kind
+                                        installed: model.installed
+                                        installable: model.installable
+                                        thumbnail: model.thumbnail
+                                        initials: model.initials
+                                        stars: model.stars
+                                        downloads: model.downloads
+                                        rating: model.rating
+                                        selected: grid.currentIndex === index
+                                        opened: root.detailRow === index && root.detailOpen
+                                        busy: installer.busy && installer.busyId === model.id
+                                        onActivated: root.activateCard(index)
                                     }
                                 }
 
-                                // empty / loading / error state
-                                Item {
-                                    anchors.fill: parent
-                                    visible: root.activeCount === 0
+                                footer: Item {
+                                    width: grid.width
+                                    height: root.source === "registry" && registry.more ? 60 : 0
+                                    visible: height > 0
 
-                                    Column {
+                                    Rectangle {
                                         anchors.centerIn: parent
-                                        spacing: 12
-                                        width: Math.min(480, parent.width - 48)
-
-                                        Spinner {
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            visible: root.activeLoading
-                                            running: root.activeLoading
-                                            glyphSize: root.fsTitle
-                                            color: theme.colors.fgMuted
-                                        }
+                                        width: 160
+                                        height: 36
+                                        radius: theme.radius
+                                        color: moreMouse.containsMouse ? theme.colors.accentHover : theme.colors.accent
                                         Text {
-                                            width: parent.width
-                                            horizontalAlignment: Text.AlignHCenter
-                                            wrapMode: Text.Wrap
-                                            text: root.activeLoading ? qsTr("加载中…")
-                                                  : (root.activeError.length > 0 ? root.activeError
-                                                  : (root.hasActiveFilters ? qsTr("没有匹配的结果") : qsTr("这里还没有内容")))
-                                            color: (root.activeError.length > 0 && !root.activeLoading) ? theme.colors.danger : theme.colors.fgMuted
-                                            font.pixelSize: root.fsCard
+                                            anchors.centerIn: parent
+                                            text: registry.loading ? qsTr("Loading…") : qsTr("Load more")
+                                            color: theme.colors.accentText
+                                            font.pixelSize: root.fsBody
+                                            font.bold: true
                                         }
-                                        Rectangle {
-                                            objectName: "clearFiltersBtn"
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            visible: !root.activeLoading && root.activeError.length === 0 && root.hasActiveFilters
-                                            width: clearFilterText.implicitWidth + 34
-                                            height: 34
-                                            radius: theme.radius
-                                            color: clearFilterMouse.containsMouse ? theme.colors.accentHover : theme.colors.accent
-                                            Text {
-                                                id: clearFilterText
-                                                anchors.centerIn: parent
-                                                text: qsTr("清除筛选")
-                                                color: theme.colors.accentText
-                                                font.pixelSize: root.fsBody
-                                                font.bold: true
-                                            }
-                                            MouseArea {
-                                                id: clearFilterMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.clearFilters()
-                                            }
-                                        }
-                                        Rectangle {
-                                            objectName: "retryBtn"
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            visible: !root.activeLoading && root.activeError.length > 0
-                                            width: 120
-                                            height: 34
-                                            radius: theme.radius
-                                            color: retryMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
-                                            border.width: 1
-                                            border.color: retryMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: qsTr("重试")
-                                                color: theme.colors.fg
-                                                font.pixelSize: root.fsBody
-                                            }
-                                            MouseArea {
-                                                id: retryMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.refresh()
-                                            }
+                                        MouseArea {
+                                            id: moreMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: registry.loadMore()
                                         }
                                     }
                                 }
                             }
 
-                            // detail pane
-                            Rectangle {
-                                id: detailWrap
-                                objectName: "detailWrap"
-                                Layout.preferredWidth: 430
-                                Layout.fillHeight: true
-                                visible: root.detailOpen
-                                clip: true
-                                color: theme.colors.bgAlt
-                                border.width: 1
-                                border.color: theme.colors.border
-                                opacity: root.detailOpen ? 1 : 0
+                            // empty / loading / error state
+                            Item {
+                                anchors.fill: parent
+                                visible: root.activeCount === 0
 
-                                // subtle open transition: fade + small slide, layout unchanged
-                                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                Column {
+                                    anchors.centerIn: parent
+                                    spacing: 12
+                                    width: Math.min(480, parent.width - 48)
 
-                                DetailPane {
-                                    id: detailPane
-                                    objectName: "detailPane"
-                                    anchors.fill: parent
-                                    transform: Translate {
-                                        x: root.detailOpen ? 0 : 16
-                                        Behavior on x { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                                    Spinner {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        visible: root.activeLoading
+                                        running: root.activeLoading
+                                        glyphSize: root.fsTitle
+                                        color: theme.colors.fgMuted
                                     }
-                                    detail: root.detail
-                                    logText: installer.log
-                                    busy: installer.busy
-                                    busyKind: installer.busyKind
-                                    busyId: installer.busyId
-                                    omarchyAvailable: installer.omarchyAvailable
-                                    baseUrl: registry.baseUrl
-                                    onInstallRequested: root.doInstall()
-                                    onRemoveRequested: root.doRemove()
-                                    onUpdateRequested: root.doUpdate()
-                                    onCloseRequested: root.closeDetail()
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        text: root.activeLoading ? qsTr("Loading…")
+                                              : (root.activeError.length > 0 ? root.activeError
+                                              : (root.hasActiveFilters ? qsTr("No matching results") : qsTr("Nothing here yet")))
+                                        color: (root.activeError.length > 0 && !root.activeLoading) ? theme.colors.danger : theme.colors.fgMuted
+                                        font.pixelSize: root.fsCard
+                                    }
+                                    Rectangle {
+                                        objectName: "clearFiltersBtn"
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        visible: !root.activeLoading && root.activeError.length === 0 && root.hasActiveFilters
+                                        width: clearFilterText.implicitWidth + 34
+                                        height: 34
+                                        radius: theme.radius
+                                        color: clearFilterMouse.containsMouse ? theme.colors.accentHover : theme.colors.accent
+                                        Text {
+                                            id: clearFilterText
+                                            anchors.centerIn: parent
+                                            text: qsTr("Clear filters")
+                                            color: theme.colors.accentText
+                                            font.pixelSize: root.fsBody
+                                            font.bold: true
+                                        }
+                                        MouseArea {
+                                            id: clearFilterMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.clearFilters()
+                                        }
+                                    }
+                                    Rectangle {
+                                        objectName: "retryBtn"
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        visible: !root.activeLoading && root.activeError.length > 0
+                                        width: 120
+                                        height: 34
+                                        radius: theme.radius
+                                        color: retryMouse.containsMouse ? theme.colors.cardHover : theme.colors.card
+                                        border.width: 1
+                                        border.color: retryMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: qsTr("Retry")
+                                            color: theme.colors.fg
+                                            font.pixelSize: root.fsBody
+                                        }
+                                        MouseArea {
+                                            id: retryMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.refresh()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1089,7 +1160,7 @@ ApplicationWindow {
                                 spacing: 12
 
                                 Text {
-                                    text: qsTr("显示 %1 / 共 %2 个插件").arg(root.activeCount).arg(root.activeTotal)
+                                    text: qsTr("Showing %1 of %2 plugins").arg(root.activeCount).arg(root.activeTotal)
                                     color: theme.colors.fgDim
                                     font.pixelSize: root.fsStatus
                                 }
@@ -1102,7 +1173,7 @@ ApplicationWindow {
                                         color: theme.colors.fgDim
                                     }
                                     Text {
-                                        text: qsTr("加载中…")
+                                        text: qsTr("Loading…")
                                         color: theme.colors.fgDim
                                         font.pixelSize: root.fsStatus
                                     }
@@ -1117,9 +1188,9 @@ ApplicationWindow {
                                         color: theme.colors.accent
                                     }
                                     Text {
-                                        text: installer.busyKind === "install" ? qsTr("正在安装 ") + installer.busyId
-                                            : (installer.busyKind === "remove" ? qsTr("正在卸载 ") + installer.busyId
-                                            : qsTr("正在更新 ") + installer.busyId)
+                                        text: installer.busyKind === "install" ? qsTr("Installing ") + installer.busyId
+                                            : (installer.busyKind === "remove" ? qsTr("Removing ") + installer.busyId
+                                            : qsTr("Updating ") + installer.busyId)
                                         color: theme.colors.accent
                                         font.pixelSize: root.fsStatus
                                         font.bold: true
@@ -1127,19 +1198,154 @@ ApplicationWindow {
                                 }
                                 Text {
                                     visible: root.source === "registry" && registry.baseUrl.length > 0
-                                    text: qsTr("注册表: ") + registry.baseUrl.replace("https://", "")
+                                    text: qsTr("Registry: ") + registry.baseUrl.replace("https://", "")
                                     color: theme.colors.fgDim
                                     font.pixelSize: root.fsStatus
                                 }
                                 Text {
                                     visible: root.source === "catalog" && catalog.updatedText.length > 0
-                                    text: qsTr("目录更新于 ") + catalog.updatedText
+                                    text: qsTr("Catalog updated ") + catalog.updatedText
                                     color: theme.colors.fgDim
                                     font.pixelSize: root.fsStatus
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // ------------------------------------------------- floating detail card
+        // The detail is an overlay (dim scrim + centred card) instead of a
+        // side pane, so the grid keeps the full width while the card is closed.
+        // It sits below the toast and the shortcut sheet.
+        Item {
+            id: detailOverlay
+            objectName: "detailOverlay"
+            anchors.fill: parent
+            z: 90
+            visible: root.detailOpen || holding
+            opacity: 0
+
+            // Kept true while the overlay fades out after the detail was closed
+            // (set by close(), cleared when the fade-out has finished).
+            property bool holding: false
+
+            // Open: fade in and let the card settle from a slightly smaller
+            // scale. Close: fade out, then hide. The animators run on the
+            // scene graph, so no frame of the transition goes through the GUI
+            // thread.
+            function open() {
+                holding = false;
+                closeAnim.stop();
+                cardCloseAnim.stop();
+                openAnim.restart();
+                cardOpenAnim.restart();
+            }
+            function close() {
+                if (!visible)
+                    return;
+                holding = true;
+                openAnim.stop();
+                cardOpenAnim.stop();
+                closeAnim.restart();
+                cardCloseAnim.restart();
+            }
+
+            OpacityAnimator {
+                id: openAnim
+                target: detailOverlay
+                from: 0
+                to: 1
+                duration: 150
+                easing.type: Easing.OutCubic
+            }
+            OpacityAnimator {
+                id: closeAnim
+                target: detailOverlay
+                from: 1
+                to: 0
+                duration: 130
+                easing.type: Easing.OutCubic
+                onFinished: {
+                    if (!root.detailOpen)
+                        detailOverlay.holding = false;
+                }
+            }
+            ScaleAnimator {
+                id: cardOpenAnim
+                target: detailCard
+                from: 0.96
+                to: 1
+                duration: 170
+                easing.type: Easing.OutCubic
+            }
+            ScaleAnimator {
+                id: cardCloseAnim
+                target: detailCard
+                from: 1
+                to: 0.97
+                duration: 130
+                easing.type: Easing.OutCubic
+            }
+
+            // dim scrim; a click on it closes the card and the wheel stays out
+            // of the grid behind it
+            Rectangle {
+                id: scrim
+                objectName: "detailScrim"
+                anchors.fill: parent
+                color: "#000000"
+                opacity: theme.light ? 0.30 : 0.55
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.AllButtons
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.closeDetail()
+                    onWheel: function(wheel) { wheel.accepted = true }
+                }
+            }
+
+            // the floating card: at most 760 px wide and never larger than the
+            // window minus margins; as tall as its content while that fits,
+            // scrolling once it does not
+            Rectangle {
+                id: detailCard
+                objectName: "detailCard"
+                anchors.centerIn: parent
+                width: Math.min(760, detailOverlay.width - 48)
+                height: Math.max(200, Math.min(Math.ceil(detailPane.contentHeight), detailOverlay.height - 56))
+                radius: theme.radius
+                color: theme.colors.bgAlt
+                border.width: 1
+                border.color: theme.colors.borderStrong
+                clip: true
+                scale: 0.96
+
+                // a click or wheel on the card itself stops here: the scrim
+                // behind must not close the card and the grid must not scroll
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.AllButtons
+                    onWheel: function(wheel) { wheel.accepted = true }
+                }
+
+                DetailPane {
+                    id: detailPane
+                    objectName: "detailPane"
+                    anchors.fill: parent
+                    detail: root.detail
+                    logText: installer.log
+                    busy: installer.busy
+                    busyKind: installer.busyKind
+                    busyId: installer.busyId
+                    omarchyAvailable: installer.omarchyAvailable
+                    baseUrl: registry.baseUrl
+                    onInstallRequested: root.doInstall()
+                    onRemoveRequested: root.doRemove()
+                    onUpdateRequested: root.doUpdate()
+                    onCloseRequested: root.closeDetail()
                 }
             }
         }
@@ -1167,7 +1373,7 @@ ApplicationWindow {
                 font.pixelSize: root.fsBody
             }
 
-            Behavior on opacity { NumberAnimation { duration: 150 } }
+            Behavior on opacity { OpacityAnimator { duration: 150 } }
         }
 
         // -------------------------------------------------- shortcut cheatsheet (?)
@@ -1237,7 +1443,7 @@ ApplicationWindow {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("快捷键")
+                        text: qsTr("Keyboard shortcuts")
                         color: theme.colors.fg
                         font.pixelSize: root.fsBrand
                         font.bold: true
@@ -1271,12 +1477,26 @@ ApplicationWindow {
                     Text {
                         Layout.topMargin: 4
                         Layout.fillWidth: true
-                        text: qsTr("按 ? 或 Esc 关闭")
+                        text: qsTr("Press ? or Esc to close")
                         color: theme.colors.fgDim
                         font.pixelSize: root.fsSmall
                     }
                 }
             }
+        }
+
+        // Settings / Updates overlays sit on top of the floating card and toast.
+        SettingsDialog {
+            id: settingsDialog
+            objectName: "settingsDialog"
+            anchors.fill: parent
+            z: 400
+        }
+        UpdatesDialog {
+            id: updatesDialog
+            objectName: "updatesDialog"
+            anchors.fill: parent
+            z: 400
         }
     }
 
@@ -1298,5 +1518,10 @@ ApplicationWindow {
         }
         // Focus rule: the search field owns the keyboard after startup.
         searchInput.forceActiveFocus();
+        // QA hook (offscreen screenshots): --dialog settings|updates opens a dialog.
+        if (appOptions.dialog === "settings")
+            settingsDialog.open();
+        else if (appOptions.dialog === "updates")
+            updatesDialog.open();
     }
 }

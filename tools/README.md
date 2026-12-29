@@ -1,21 +1,21 @@
-# tools/ops-catalog — SQLite 目录索引（Fujine）
+# tools/omart-catalog — SQLite 目录索引（Fujine）
 
-`ops-catalog.fj` 是 [Fujine](../../fujine) 写的目录索引辅助程序，编译成一个 ~100 KB 的原生二进制；
-`ops-catalog.c` 是 `fujine emit-c ops-catalog.fj` 生成的 C99（没装 fujine 的机器直接编译它）。
+`omart-catalog.fj` 是 [Fujine](../../fujine) 写的目录索引辅助程序，编译成一个 ~100 KB 的原生二进制；
+`omart-catalog.c` 是 `fujine emit-c omart-catalog.fj` 生成的 C99（没装 fujine 的机器直接编译它）。
 
 ```sh
 # 有 fujine（改 .fj 后重生成 .c）
-~/projects/fujine/fujine build tools/ops-catalog.fj -o tools/ops-catalog
-~/projects/fujine/fujine emit-c tools/ops-catalog.fj > tools/ops-catalog.c
+~/projects/fujine/fujine build tools/omart-catalog.fj -o tools/omart-catalog
+~/projects/fujine/fujine emit-c tools/omart-catalog.fj > tools/omart-catalog.c
 
 # 没有 fujine（构建时 qmake 走的就是这条）
-cc -O2 -std=c99 tools/ops-catalog.c -o ops-catalog     # 不需要 -lsqlite3：运行时 dlopen libsqlite3
+cc -O2 -std=c99 tools/omart-catalog.c -o omart-catalog     # 不需要 -lsqlite3：运行时 dlopen libsqlite3
 ```
 
 ## 子命令
 
-- `ops-catalog index <catalog.json> <db.sqlite> [etag]` — 把 17 MB 目录建成 6.8 MB 的 SQLite 索引（写 `.tmp` 再改名），输出 `{"ok":true,"count":6291,"took_ms":..}`。
-- `ops-catalog serve <db.sqlite>` — 常驻子进程，stdin/stdout 每行一个 JSON：
+- `omart-catalog index <catalog.json> <db.sqlite> [etag]` — 把 17 MB 目录建成 6.8 MB 的 SQLite 索引（写 `.tmp` 再改名），输出 `{"ok":true,"count":6291,"took_ms":..}`。
+- `omart-catalog serve <db.sqlite>` — 常驻子进程，stdin/stdout 每行一个 JSON：
 
 | 请求 | 应答 |
 |---|---|

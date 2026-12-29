@@ -104,6 +104,11 @@ RegistryModel::RegistryModel(Http *http, QObject *parent)
 
 void RegistryModel::probe()
 {
+    // 设置里填了自定义注册表：不探测 plugins.omarchy.org，直接用这个基址。
+    if (!m_forcedBase.isEmpty()) {
+        resolveBase(m_forcedBase);
+        return;
+    }
     if (m_resolved || m_probing)
         return;
     m_probing = true;
@@ -115,7 +120,8 @@ void RegistryModel::probe()
 void RegistryModel::resolveBase(const QString &base)
 {
     m_probing = false;
-    QString b = base;
+    // 探测结果回来时设置可能已经换了强制源：强制源永远优先。
+    QString b = m_forcedBase.isEmpty() ? base : m_forcedBase;
     while (b.endsWith(QLatin1Char('/')))
         b.chop(1);
     m_base = b;
@@ -125,6 +131,41 @@ void RegistryModel::resolveBase(const QString &base)
         m_pendingLoad = false;
         reload();
     }
+}
+
+void RegistryModel::setForcedBase(const QString &base)
+{
+    QString b = base.trimmed();
+    while (b.endsWith(QLatin1Char('/')))
+        b.chop(1);
+    if (b == m_forcedBase)
+        return;
+    m_forcedBase = b;
+    // 换了注册表源：之前解析出来的基址和已经拉到的页都作废，重新来。
+    ++m_gen;
+    m_probing = false;
+    m_resolved = false;
+    m_loading = false;
+    m_more = false;
+    m_base.clear();
+    m_pendingLoad = false;
+    m_reloadQueued = false;
+    if (!m_items.isEmpty()) {
+        beginResetModel();
+        m_items.clear();
+        endResetModel();
+    }
+    m_total = 0;
+    m_nextPage = 1;
+    m_error.clear();
+    emit countChanged();
+    emit moreChanged();
+    emit errorChanged();
+    emit loadingChanged();
+    emit baseChanged();
+    // 还没打开过注册表源就什么都不做（维持懒加载）：下次 reload() 才走新源。
+    if (m_reloadRequested)
+        reload();
 }
 
 void RegistryModel::onGot(const QString &tag, const QByteArray &body)
@@ -274,6 +315,7 @@ void RegistryModel::onFailed(const QString &tag, const QString &error)
 
 void RegistryModel::reload()
 {
+    m_reloadRequested = true;
     if (!m_resolved) {
         m_pendingLoad = true;
         probe();

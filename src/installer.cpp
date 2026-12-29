@@ -21,7 +21,7 @@ Installer::Installer(QObject *parent)
 bool Installer::omarchyAvailable() const
 {
     // The override exists for previewing the UI on a machine without Omarchy.
-    if (qEnvironmentVariableIsSet("OMARCHY_PLUGIN_STORE_FORCE_CLI"))
+    if (qEnvironmentVariableIsSet("OMART_FORCE_CLI"))
         return true;
     return RegistryClient::omarchyAvailable();
 }
@@ -66,11 +66,11 @@ QString Installer::gitUrlFromCommand(const QString &installCommand) const
 void Installer::runCli(const QString &id, const QString &kind, const QStringList &args)
 {
     if (m_busy) {
-        emit finished(id, false, QStringLiteral("已有安装任务在进行"));
+        emit finished(id, false, QStringLiteral("Another install or update is already in progress"));
         return;
     }
     if (!omarchyAvailable()) {
-        emit finished(id, false, QStringLiteral("未找到 omarchy 命令：只能在 Omarchy (Arch Linux) 上安装"));
+        emit finished(id, false, QStringLiteral("omarchy command not found: installs are only available on Omarchy (Arch Linux)"));
         return;
     }
 
@@ -99,8 +99,8 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
             m_proc = nullptr;
         p->deleteLater();
         setBusy({}, {});
-        const QString message = ok ? QStringLiteral("完成") : detail;
-        appendLog(ok ? QStringLiteral("✓ 完成") : QStringLiteral("✗ 失败: %1").arg(message));
+        const QString message = ok ? QStringLiteral("Done") : detail;
+        appendLog(ok ? QStringLiteral("✓ Done") : QStringLiteral("✗ Failed: %1").arg(message));
         emit finished(id, ok, message);
     };
 
@@ -113,7 +113,7 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
     connect(p, &QProcess::errorOccurred, this, [p, finishOnce](QProcess::ProcessError e) {
         // 启动失败时不会发 finished：在这里清 busy，否则 UI 永远卡在“安装中”
         if (e == QProcess::FailedToStart)
-            finishOnce(false, QStringLiteral("无法启动 omarchy: %1").arg(p->errorString()));
+            finishOnce(false, QStringLiteral("Could not start omarchy: %1").arg(p->errorString()));
     });
     connect(p, &QProcess::finished, this, [this, p, finishOnce](int code, QProcess::ExitStatus status) {
         m_cliBuf += p->readAllStandardOutput();
@@ -126,8 +126,8 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
             return;
         }
         const QString why = status == QProcess::CrashExit
-            ? QStringLiteral("进程被终止或崩溃")
-            : (tail.isEmpty() ? QStringLiteral("退出码 %1").arg(code) : tail);
+            ? QStringLiteral("process was terminated or crashed")
+            : (tail.isEmpty() ? QStringLiteral("exit code %1").arg(code) : tail);
         finishOnce(false, why);
     });
 
@@ -135,7 +135,7 @@ void Installer::runCli(const QString &id, const QString &kind, const QStringList
     // （kill 后 finished 会带着 CrashExit 进来，正常走收尾清 busy 并冲刷尾巴。）
     QTimer::singleShot(300000, p, [this, p]() {
         if (p->state() != QProcess::NotRunning) {
-            appendLog(QStringLiteral("超时，已终止"));
+            appendLog(QStringLiteral("Timed out, terminated"));
             p->kill();
         }
     });
@@ -161,14 +161,14 @@ void Installer::installLegacy(const QString &id, const QString &url)
 {
     const QString u = url.trimmed();
     if (u.isEmpty()) {
-        emit finished(id, false, QStringLiteral("该插件没有可用的安装地址（Manual setup）"));
+        emit finished(id, false, QStringLiteral("This plugin has no install URL (manual setup)"));
         return;
     }
     // 早于 CLI 拦住非 git 地址（omarchy-git-url-check 也会拒，这里先给清楚的提示）
     const bool allowed = u.startsWith(QStringLiteral("http://")) || u.startsWith(QStringLiteral("https://"))
         || u.startsWith(QStringLiteral("ssh://")) || u.startsWith(QStringLiteral("git@"));
     if (!allowed) {
-        emit finished(id, false, QStringLiteral("不支持的安装地址: %1").arg(u));
+        emit finished(id, false, QStringLiteral("Unsupported install URL: %1").arg(u));
         return;
     }
     runCli(id, QStringLiteral("install"),
@@ -179,16 +179,16 @@ void Installer::installRegistry(const QString &publisher, const QString &name, c
                                 const QString &id, const QString &baseUrl)
 {
     if (m_busy) {
-        emit finished(id, false, QStringLiteral("已有安装任务在进行"));
+        emit finished(id, false, QStringLiteral("Another install or update is already in progress"));
         return;
     }
     if (!omarchyAvailable()) {
-        emit finished(id, false, QStringLiteral("未找到 omarchy 命令：只能在 Omarchy (Arch Linux) 上安装"));
+        emit finished(id, false, QStringLiteral("omarchy command not found: installs are only available on Omarchy (Arch Linux)"));
         return;
     }
 
     setBusy(id, QStringLiteral("install"));
-    appendLog(QStringLiteral("→ 注册表签名安装 %1/%2 %3").arg(publisher, name, version.isEmpty() ? QStringLiteral("(latest)") : version));
+    appendLog(QStringLiteral("→ Signed registry install %1/%2 %3").arg(publisher, name, version.isEmpty() ? QStringLiteral("(latest)") : version));
 
     auto *watcher = new QFutureWatcher<RegistryResult>(this);
     connect(watcher, &QFutureWatcher<RegistryResult>::finished, this, [this, watcher, id]() {
@@ -196,10 +196,10 @@ void Installer::installRegistry(const QString &publisher, const QString &name, c
         watcher->deleteLater();
         setBusy({}, {});
         if (r.ok)
-            appendLog(QStringLiteral("✓ 已安装 %1").arg(r.id));
+            appendLog(QStringLiteral("✓ Installed %1").arg(r.id));
         else
-            appendLog(QStringLiteral("✗ 安装失败: %1").arg(r.error));
-        emit finished(id, r.ok, r.ok ? QStringLiteral("已安装") : r.error);
+            appendLog(QStringLiteral("✗ Install failed: %1").arg(r.error));
+        emit finished(id, r.ok, r.ok ? QStringLiteral("Installed") : r.error);
     });
 
     watcher->setFuture(QtConcurrent::run([this, publisher, name, version, baseUrl]() {

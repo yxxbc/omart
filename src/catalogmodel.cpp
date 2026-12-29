@@ -45,6 +45,8 @@ CatalogModel::CatalogModel(Http *http, QObject *parent)
     connect(m_http, &Http::failed, this, &CatalogModel::onFailed);
     // 助手重启后它的运行期 installed 集合是空的：标记为脏，下次查询前重新同步。
     connect(&m_helper, &CatalogHelper::restarted, this, [this]() { m_installedDirty = true; });
+    // 重建/请求在飞时点了“Reset catalog index”：等这次收尾（一定发 finished）再重置。
+    connect(this, &CatalogModel::finished, this, &CatalogModel::maybeRunQueuedReset);
 
     // 有磁盘索引就立刻可用：起 serve → meta + 分面 → 当前筛选第一块（顺便拿到匹配数）。
     // 没有索引（首次运行、版本升级或文件损坏）就等 reload() 走首次构建。
@@ -233,16 +235,18 @@ bool CatalogModel::applyFromHelper()
     const CatalogHelper::Meta meta = m_helper.meta();
     m_total = (meta.ok && meta.schema == QLatin1String("1")) ? meta.count : 0;
     if (m_total <= 0) {
-        // 坏库/旧版本库：删掉，让 reload() 走首次拉取+建库路径。
+        // Bad or outdated index: drop it so reload() takes the first-build path.
         m_helper.stopServe();
         QFile::remove(dbPath());
         m_etag.clear();
+        m_builtAt.clear();
         m_updatedText.clear();
         m_categories.clear();
         m_kinds.clear();
         return false;
     }
     m_etag = meta.etag;
+    m_builtAt = meta.builtAt;
     m_updatedText = formatBuiltAt(meta.builtAt);
     const CatalogHelper::Facets fc = m_helper.facets();
     if (fc.ok) {
@@ -252,6 +256,49 @@ bool CatalogModel::applyFromHelper()
             m_total = fc.total;
     }
     return true;
+}
+
+void CatalogModel::resetIndex()
+{
+    // 有请求/重建在飞：等它收尾（finished）再删库重建，免得 worker 还在写库。
+    if (m_loading || m_revalidating) {
+        m_resetQueued = true;
+        return;
+    }
+    performReset();
+}
+
+void CatalogModel::maybeRunQueuedReset()
+{
+    if (!m_resetQueued)
+        return;
+    m_resetQueued = false;
+    QTimer::singleShot(0, this, [this]() { resetIndex(); });
+}
+
+void CatalogModel::performReset()
+{
+    m_helper.stopServe();
+    QFile::remove(dbPath());
+    QFile::remove(CatalogHelper::jsonTempPath());
+    m_etag.clear();
+    m_builtAt.clear();
+    m_updatedText.clear();
+    m_categories.clear();
+    m_kinds.clear();
+    m_blocks.clear();
+    m_error.clear();
+    m_count = 0;
+    m_total = 0;
+    beginResetModel();
+    endResetModel();
+    m_installedDirty = true;
+    emit countChanged();
+    emit facetsChanged();
+    emit loadedChanged();
+    emit errorChanged();
+    // 没有 ETag 了：条件请求拿回 200，worker 线程里重新拉 JSON、建 SQLite 索引。
+    reload();
 }
 
 void CatalogModel::reload()
@@ -295,8 +342,8 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
             emit loadingChanged();
             // 已有索引数据时静默保留旧数据；完全没有数据才报错。
             if (m_total == 0) {
-                m_error = r.error.isEmpty() ? QStringLiteral("目录为空或解析失败")
-                                            : QStringLiteral("目录索引构建失败: %1").arg(r.error);
+                m_error = r.error.isEmpty() ? QStringLiteral("Catalog is empty or could not be parsed")
+                                            : QStringLiteral("Catalog index build failed: %1").arg(r.error);
                 emit errorChanged();
             }
             emit finished();
@@ -317,7 +364,7 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
             m_loading = false;
             emit loadingChanged();
             if (m_total == 0) {
-                m_error = QStringLiteral("目录索引打不开");
+                m_error = QStringLiteral("Could not open the catalog index");
                 emit errorChanged();
             }
             emit finished();
@@ -327,7 +374,7 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
             m_lastOpenMs = int(ot.elapsed());
             m_loading = false;
             emit loadingChanged();
-            m_error = QStringLiteral("目录索引无效");
+            m_error = QStringLiteral("Catalog index is invalid");
             emit errorChanged();
             emit finished();
             return;
@@ -343,7 +390,7 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
         emit loadedChanged();
         emit finished();
     });
-    // 写临时 JSON + 跑 ops-catalog index 全在 worker 线程（17 MB 正文不进界面线程）。
+    // 写临时 JSON + 跑 omart-catalog index 全在 worker 线程（17 MB 正文不进界面线程）。
     watcher->setFuture(QtConcurrent::run([body, jsonPath, dbPath, etag]() {
         QElapsedTimer t;
         t.start();
@@ -352,7 +399,7 @@ void CatalogModel::onGot(const QString &tag, const QByteArray &body)
         {
             QFile f(jsonPath);
             if (!f.open(QIODevice::WriteOnly)) {
-                r.error = QStringLiteral("无法写临时文件: %1").arg(jsonPath);
+                r.error = QStringLiteral("Could not write the temporary file: %1").arg(jsonPath);
                 return r;
             }
             f.write(body);
@@ -392,7 +439,7 @@ void CatalogModel::onFailed(const QString &tag, const QString &error)
         return;
     }
     m_loading = false;
-    m_error = QStringLiteral("目录加载失败: %1").arg(error);
+    m_error = QStringLiteral("Catalog load failed: %1").arg(error);
     emit loadingChanged();
     emit errorChanged();
     emit finished();

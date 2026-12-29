@@ -1,8 +1,12 @@
 #include <QCommandLineParser>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -21,7 +25,9 @@
 #include "installer.h"
 #include "registry.h"
 #include "registryclient.h"
+#include "settings.h"
 #include "theme.h"
+#include "updateservice.h"
 #include "verifier.h"
 
 namespace {
@@ -217,11 +223,11 @@ int main(int argc, char *argv[])
     startup.start();
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("omarchy-plugin-store"));
-    app.setDesktopFileName(QStringLiteral("omarchy-plugin-store"));
-    app.setApplicationDisplayName(QStringLiteral("Omarchy 插件商店"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
-    app.setOrganizationName(QStringLiteral("mac"));
+    app.setApplicationName(QStringLiteral("omart"));
+    app.setDesktopFileName(QStringLiteral("omart"));
+    app.setApplicationDisplayName(QStringLiteral("omart"));
+    app.setApplicationVersion(QStringLiteral("0.3.0"));
+    app.setOrganizationName(QStringLiteral("omart"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native store for Omarchy plugins"));
@@ -240,6 +246,21 @@ int main(int argc, char *argv[])
     QCommandLineOption benchOpt(QStringLiteral("bench"), QStringLiteral("Benchmark startup, catalog parse and filtering, then exit"));
     QCommandLineOption verifyOpt(QStringLiteral("verify"), QStringLiteral("Run catalog index correctness checks and exit"));
     verifyOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    // Hidden helpers for QA: open a dialog at startup, and non-GUI settings/update checks.
+    QCommandLineOption dialogOpt(QStringLiteral("dialog"), QStringLiteral("Open a dialog at startup: settings or updates"), QStringLiteral("name"));
+    QCommandLineOption setSettingOpt(QStringLiteral("set-setting"), QStringLiteral("Write a setting (key=value), then exit"), QStringLiteral("key=value"));
+    QCommandLineOption dumpSettingsOpt(QStringLiteral("dump-settings"), QStringLiteral("Print settings and data info as JSON, then exit"));
+    QCommandLineOption checkUpdatesOpt(QStringLiteral("check-updates"), QStringLiteral("Run the update check headlessly, print JSON, then exit"));
+    QCommandLineOption updateAllOpt(QStringLiteral("update-all"), QStringLiteral("Run the update check, then update every outdated plugin, print JSON"));
+    QCommandLineOption resetIndexOpt(QStringLiteral("reset-index"), QStringLiteral("Reset the catalog index (like the Settings Data button), print JSON, then exit"));
+    QCommandLineOption versionCompareOpt(QStringLiteral("version-compare"), QStringLiteral("Print whether version A is newer than B: A,B"), QStringLiteral("a,b"));
+    dialogOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    setSettingOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    dumpSettingsOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    checkUpdatesOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    updateAllOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    resetIndexOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    versionCompareOpt.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(shotOpt);
     parser.addOption(shotDelayOpt);
     parser.addOption(sourceOpt);
@@ -251,6 +272,13 @@ int main(int argc, char *argv[])
     parser.addOption(installVerOpt);
     parser.addOption(benchOpt);
     parser.addOption(verifyOpt);
+    parser.addOption(dialogOpt);
+    parser.addOption(setSettingOpt);
+    parser.addOption(dumpSettingsOpt);
+    parser.addOption(checkUpdatesOpt);
+    parser.addOption(updateAllOpt);
+    parser.addOption(resetIndexOpt);
+    parser.addOption(versionCompareOpt);
     parser.process(app);
 
     if (parser.isSet(installOpt)) {
@@ -292,16 +320,184 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    // 隐藏 helper：只比较两个版本号，不建窗口（验证 app 更新判断用）。
+    if (parser.isSet(versionCompareOpt)) {
+        const QString v = parser.value(versionCompareOpt);
+        const int comma = v.indexOf(QLatin1Char(','));
+        if (comma <= 0) {
+            fprintf(stderr, "expected A,B\n");
+            return 2;
+        }
+        const bool newer = UpdateService::versionIsNewer(v.left(comma), v.mid(comma + 1));
+        printf("%s\n", newer ? "newer" : "not-newer");
+        return 0;
+    }
+
+    // 隐藏 helper：写设置并退出（不起窗口）。
+    if (parser.isSet(setSettingOpt)) {
+        SettingsStore settings;
+        const QStringList sets = parser.values(setSettingOpt);
+        for (const QString &kv : sets) {
+            const int eq = kv.indexOf(QLatin1Char('='));
+            if (eq <= 0) {
+                fprintf(stderr, "expected key=value\n");
+                return 2;
+            }
+            const QString key = kv.left(eq).trimmed();
+            const QString value = kv.mid(eq + 1);
+            if (key == QLatin1String("registryBase"))
+                settings.setRegistryBase(value);
+            else if (key == QLatin1String("themeMode"))
+                settings.setThemeMode(value);
+            else if (key == QLatin1String("radiusOverride"))
+                settings.setRadiusOverride(value.toInt());
+            else if (key == QLatin1String("textSizeOverride"))
+                settings.setTextSizeOverride(value.toInt());
+            else if (key == QLatin1String("autoCheckUpdates")) {
+                const QString b = value.trimmed().toLower();
+                settings.setAutoCheckUpdates(b == QLatin1String("1") || b == QLatin1String("true")
+                                             || b == QLatin1String("yes") || b == QLatin1String("on"));
+            } else if (key == QLatin1String("appUpdateFeed"))
+                settings.setAppUpdateFeed(value);
+            else {
+                fprintf(stderr, "unknown setting: %s\n", qPrintable(key));
+                return 2;
+            }
+        }
+        printf("OK %s\n", qPrintable(SettingsStore::configFilePath()));
+        return 0;
+    }
+
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     Verifier::init();
+
+    // 设置先建：Theme / RegistryModel 的覆盖项都从它来。
+    SettingsStore settings;
+
+    // 预览用：换主题目录（比如临时目录里的亮色主题）而不改用户配置。
+    Theme theme(qEnvironmentVariable("OMART_THEME_DIR"));
+    theme.setThemeMode(settings.themeMode());
+    theme.setRadiusOverride(settings.radiusOverride());
+    theme.setTextSizeOverride(settings.textSizeOverride());
 
     Http http;
     CatalogModel catalog(&http);
     RegistryModel registry(&http);
+    registry.setForcedBase(settings.effectiveRegistryBase());
+    settings.attach(&catalog, &registry, &http);
     InstalledService installed;
     Installer installer;
-    // 预览用：换主题目录（比如临时目录里的亮色主题）而不改用户配置。
-    Theme theme(qEnvironmentVariable("OMARCHY_PLUGIN_STORE_THEME_DIR"));
+    UpdateService updates(&installed, &installer, &settings, &http);
+
+    QObject::connect(&settings, &SettingsStore::registryBaseChanged, &registry, [&settings, &registry]() {
+        registry.setForcedBase(settings.effectiveRegistryBase());
+    });
+    QObject::connect(&settings, &SettingsStore::themeModeChanged, &theme, [&settings, &theme]() {
+        theme.setThemeMode(settings.themeMode());
+    });
+    QObject::connect(&settings, &SettingsStore::radiusOverrideChanged, &theme, [&settings, &theme]() {
+        theme.setRadiusOverride(settings.radiusOverride());
+    });
+    QObject::connect(&settings, &SettingsStore::textSizeOverrideChanged, &theme, [&settings, &theme]() {
+        theme.setTextSizeOverride(settings.textSizeOverride());
+    });
+
+    // 隐藏 helper：打印设置的 JSON + 数据面板信息（验证持久化用）。
+    if (parser.isSet(dumpSettingsOpt)) {
+        // 缓存大小是后台线程数的：等它算完（最多 1.5 秒）再打印，和界面里看到的一致。
+        QEventLoop sizesLoop;
+        QObject::connect(&settings, &SettingsStore::dataInfoChanged, &sizesLoop, &QEventLoop::quit);
+        QTimer::singleShot(1500, &sizesLoop, &QEventLoop::quit);
+        settings.refreshDataInfo();   // 同步发一次 dataInfoChanged（loop 没跑时 quit() 无效果）
+        sizesLoop.exec();
+        QJsonObject values;
+        values.insert(QStringLiteral("registryBase"), settings.registryBase());
+        values.insert(QStringLiteral("themeMode"), settings.themeMode());
+        values.insert(QStringLiteral("radiusOverride"), settings.radiusOverride());
+        values.insert(QStringLiteral("textSizeOverride"), settings.textSizeOverride());
+        values.insert(QStringLiteral("autoCheckUpdates"), settings.autoCheckUpdates());
+        values.insert(QStringLiteral("appUpdateFeed"), settings.appUpdateFeed());
+        QJsonObject root;
+        root.insert(QStringLiteral("settings"), values);
+        root.insert(QStringLiteral("data"), QJsonObject::fromVariantMap(settings.dataInfo()));
+        // 应用后的实际生效值（Theme / RegistryModel）。
+        QJsonObject applied;
+        applied.insert(QStringLiteral("themeEffectiveMode"), theme.effectiveMode());
+        applied.insert(QStringLiteral("themeLight"), theme.light());
+        applied.insert(QStringLiteral("themeRadius"), theme.radius());
+        applied.insert(QStringLiteral("themeTextSize"), theme.textSize());
+        applied.insert(QStringLiteral("themeBackground"), theme.background().name());
+        applied.insert(QStringLiteral("themeAccent"), theme.accent().name());
+        applied.insert(QStringLiteral("registryForcedBase"), registry.forcedBase());
+        applied.insert(QStringLiteral("registryBaseUrl"), registry.baseUrl());
+        root.insert(QStringLiteral("applied"), applied);
+        printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
+        return 0;
+    }
+
+    // 隐藏 helper：无界面跑一次更新检查并打印结果（验证插件/app 更新检测用）。
+    if (parser.isSet(checkUpdatesOpt)) {
+        QEventLoop loop;
+        QObject::connect(&updates, &UpdateService::checkFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        updates.checkNow();
+        if (updates.checking())
+            loop.exec();
+        QJsonObject root;
+        root.insert(QStringLiteral("error"), updates.error());
+        root.insert(QStringLiteral("lastChecked"), updates.lastChecked());
+        root.insert(QStringLiteral("pluginUpdatesCount"), updates.pluginUpdatesCount());
+        root.insert(QStringLiteral("pluginUpdates"), QJsonArray::fromVariantList(updates.pluginUpdates()));
+        root.insert(QStringLiteral("currentAppVersion"), updates.currentAppVersion());
+        root.insert(QStringLiteral("appUpdateAvailable"), updates.appUpdateAvailable());
+        root.insert(QStringLiteral("latestAppVersion"), updates.latestAppVersion());
+        root.insert(QStringLiteral("appUpdateUrl"), updates.appUpdateUrl());
+        root.insert(QStringLiteral("appUpdateError"), updates.appUpdateError());
+        printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
+        return 0;
+    }
+
+    // 隐藏 helper：无界面“检查 + 全部更新”，打印结果（验证 updateAll → omarchy plugin update）。
+    if (parser.isSet(updateAllOpt)) {
+        QEventLoop loop;
+        bool finished = false;
+        QObject::connect(&updates, &UpdateService::checkFinished, &loop, [&]() { updates.updateAll(); });
+        QObject::connect(&updates, &UpdateService::updatesFinished, &loop, [&](int, int) {
+            finished = true;
+            loop.quit();
+        });
+        QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+        updates.checkNow();
+        if (updates.checking() && !finished)
+            loop.exec();
+        QJsonObject root;
+        root.insert(QStringLiteral("updateTotal"), updates.updateTotal());
+        root.insert(QStringLiteral("updateDone"), updates.updateDone());
+        root.insert(QStringLiteral("updatesFinished"), finished);
+        root.insert(QStringLiteral("pluginUpdatesCountAfter"), updates.pluginUpdatesCount());
+        root.insert(QStringLiteral("pluginUpdates"), QJsonArray::fromVariantList(updates.pluginUpdates()));
+        root.insert(QStringLiteral("installerLog"), installer.log());
+        printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
+        return 0;
+    }
+
+    // 隐藏 helper：无界面点一次“Reset catalog index”（删 SQLite + 重新拉 JSON 建库）。
+    if (parser.isSet(resetIndexOpt)) {
+        QEventLoop loop;
+        QObject::connect(&catalog, &CatalogModel::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+        settings.resetCatalogIndex();
+        if (catalog.loading())
+            loop.exec();
+        QJsonObject root;
+        root.insert(QStringLiteral("count"), catalog.total());
+        root.insert(QStringLiteral("loading"), catalog.loading());
+        root.insert(QStringLiteral("error"), catalog.error());
+        root.insert(QStringLiteral("etag"), catalog.dbEtag());
+        root.insert(QStringLiteral("dbSize"), QFileInfo(catalog.dbPath()).size());
+        printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
+        return 0;
+    }
 
     QObject::connect(&installed, &InstalledService::changed, &app, [&]() {
         catalog.setInstalled(installed.ids());
@@ -326,12 +522,15 @@ int main(int argc, char *argv[])
     opts.insert(QStringLiteral("query"), parser.value(queryOpt));
     opts.insert(QStringLiteral("row"), parser.value(rowOpt).toInt());
     opts.insert(QStringLiteral("shot"), !parser.value(shotOpt).isEmpty());
+    opts.insert(QStringLiteral("dialog"), parser.value(dialogOpt));
     engine.rootContext()->setContextProperty(QStringLiteral("appOptions"), opts);
     engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
     engine.rootContext()->setContextProperty(QStringLiteral("registry"), &registry);
     engine.rootContext()->setContextProperty(QStringLiteral("installed"), &installed);
     engine.rootContext()->setContextProperty(QStringLiteral("installer"), &installer);
     engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
+    engine.rootContext()->setContextProperty(QStringLiteral("updates"), &updates);
 
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [&app]() { QCoreApplication::exit(1); }, Qt::QueuedConnection);
@@ -354,8 +553,9 @@ int main(int argc, char *argv[])
     if (parser.isSet(benchOpt)) {
         auto *bench = new QTimer(&app);
         bench->setInterval(20);
-        // 注意：bench 是块内局部变量，必须按值捕获——[&] 会拿到离开作用域后的悬垂引用（--bench --shot 同时开就会崩）。
-        QObject::connect(bench, &QTimer::timeout, &app, [&catalog, &startup, bench]() {
+        // bench 是 if 块里的局部变量：lambda 里按引用捕获会在块结束后悬空（栈槽被复用），
+        // 所以显式按值捕获这个指针。
+        QObject::connect(bench, &QTimer::timeout, &app, [&, bench]() {
             if (catalog.total() == 0)
                 return;
             bench->stop();
@@ -365,7 +565,7 @@ int main(int argc, char *argv[])
             fprintf(stderr, "index: %s (etag %s)\n", qPrintable(catalog.dbPath()), qPrintable(catalog.dbEtag()));
             fprintf(stderr, "index open (serve+meta+facets): %d ms; rebuild (query+reset): %d ms; last query RTT: %d ms\n",
                     catalog.lastOpenMs(), catalog.lastRebuildMs(), catalog.lastQueryMs());
-            fprintf(stderr, "index build (worker): %d ms wall, %d ms reported by ops-catalog (json parse + sqlite)\n",
+            fprintf(stderr, "index build (worker): %d ms wall, %d ms reported by omart-catalog (json parse + sqlite)\n",
                     catalog.lastParseMs(), catalog.lastBuildMs());
 
             const QStringList queries = {QStringLiteral("weather"), QStringLiteral("bar"), QStringLiteral("ai"),
@@ -430,6 +630,15 @@ int main(int argc, char *argv[])
             QCoreApplication::quit();
         });
         timer->start();
+    }
+
+    // 设置里开了自动检查：启动后稍等一下再查（插件 git fetch 在 worker 线程、
+    // app 更新走异步 HTTP，不阻塞启动）。--bench 不查，免得影响启动计时。
+    if (!parser.isSet(benchOpt)) {
+        QTimer::singleShot(1500, &app, [&updates, &settings]() {
+            if (settings.autoCheckUpdates() && !updates.checking())
+                updates.checkNow();
+        });
     }
 
     return app.exec();

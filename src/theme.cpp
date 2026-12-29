@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -29,6 +30,27 @@ const QHash<QString, QColor> &fallbackColors()
         {QStringLiteral("blue"), QColor(QStringLiteral("#7aa2f7"))},
         {QStringLiteral("magenta"), QColor(QStringLiteral("#bb9af7"))},
         {QStringLiteral("cyan"), QColor(QStringLiteral("#7dcfff"))},
+    };
+    return colors;
+}
+
+// 强制亮色（设置里 themeMode = "light"）或没有 Omarchy 的亮色兜底：
+// 浅底 + 深色强调色，和 docs/screenshot-light.png 那套手动亮色主题同系。
+const QHash<QString, QColor> &fallbackLightColors()
+{
+    static const QHash<QString, QColor> colors{
+        {QStringLiteral("accent"), QColor(QStringLiteral("#c2410c"))},
+        {QStringLiteral("background"), QColor(QStringLiteral("#f4f4f5"))},
+        {QStringLiteral("foreground"), QColor(QStringLiteral("#1b1b1f"))},
+        {QStringLiteral("selection"), QColor(QStringLiteral("#d4d4d8"))},
+        {QStringLiteral("muted"), QColor(QStringLiteral("#71717a"))},
+        {QStringLiteral("red"), QColor(QStringLiteral("#dc2626"))},
+        {QStringLiteral("green"), QColor(QStringLiteral("#16a34a"))},
+        {QStringLiteral("yellow"), QColor(QStringLiteral("#ca8a04"))},
+        {QStringLiteral("orange"), QColor(QStringLiteral("#ea580c"))},
+        {QStringLiteral("blue"), QColor(QStringLiteral("#2563eb"))},
+        {QStringLiteral("magenta"), QColor(QStringLiteral("#a21caf"))},
+        {QStringLiteral("cyan"), QColor(QStringLiteral("#0891b2"))},
     };
     return colors;
 }
@@ -95,10 +117,13 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     connect(&m_roundingProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_roundingTimeout.stop();
         const auto value = QJsonDocument::fromJson(m_roundingProcess.readAllStandardOutput()).object().value(QStringLiteral("int"));
-        if (code == 0 && status == QProcess::NormalExit && value.isDouble() && value.toInt(-1) >= 0
-            && value.toInt() != m_radius) {
-            m_radius = value.toInt();
-            emit changed();
+        if (code == 0 && status == QProcess::NormalExit && value.isDouble() && value.toInt(-1) >= 0) {
+            m_hyprRadius = value.toInt();
+            // 设置里覆盖了圆角时不改生效值，但记住 Hyprland 的原始值，取消覆盖后立刻可用。
+            if (m_radiusOverride < 0 && m_hyprRadius != m_radius) {
+                m_radius = m_hyprRadius;
+                emit changed();
+            }
         }
         if (m_roundingAgain) {
             m_roundingAgain = false;
@@ -134,10 +159,12 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
 
     // 预览用：非 Hyprland 环境（比如 macOS 开发机）也能看圆角效果。
     bool radiusEnv = false;
-    if (const int r = qEnvironmentVariableIntValue("OMARCHY_PLUGIN_STORE_RADIUS", &radiusEnv); radiusEnv && r >= 0)
+    if (const int r = qEnvironmentVariableIntValue("OMART_RADIUS", &radiusEnv); radiusEnv && r >= 0) {
+        m_hyprRadius = r;
         m_radius = r;
-    else
+    } else {
         refreshRounding();
+    }
 
     reload();
 }
@@ -240,10 +267,62 @@ void Theme::readTextSize()
         }
     }
     size = qBound(8, size, 48);
-    if (size != m_textSize) {
-        m_textSize = size;
+    m_shellTextSize = size;
+    applyTextSize();
+}
+
+// 生效字号：设置里固定了就用固定值（9..32），否则跟 shell.toml 的 base-size。
+void Theme::applyTextSize()
+{
+    const int effective = m_textSizeOverride >= 0 ? m_textSizeOverride : m_shellTextSize;
+    if (effective != m_textSize) {
+        m_textSize = effective;
         emit changed();
     }
+}
+
+void Theme::setTextSizeOverride(int size)
+{
+    const int s = size < 0 ? -1 : qBound(9, size, 32);
+    if (s == m_textSizeOverride)
+        return;
+    m_textSizeOverride = s;
+    applyTextSize();
+    emit changed();
+}
+
+// 生效圆角：设置里固定了就用固定值（0..24），否则跟 Hyprland 报告的 decoration:rounding。
+void Theme::applyRadius()
+{
+    const int effective = m_radiusOverride >= 0 ? m_radiusOverride : m_hyprRadius;
+    if (effective != m_radius) {
+        m_radius = effective;
+        emit changed();
+    }
+}
+
+void Theme::setRadiusOverride(int radius)
+{
+    const int r = radius < 0 ? -1 : qMin(radius, 24);
+    if (r == m_radiusOverride)
+        return;
+    m_radiusOverride = r;
+    applyRadius();
+    // 取消固定：重新问一次 Hyprland 实际生效的圆角（结果异步回来再更新）。
+    if (m_radiusOverride < 0)
+        refreshRounding();
+    emit changed();
+}
+
+void Theme::setThemeMode(const QString &mode)
+{
+    const QString m = mode.trimmed().toLower();
+    const QString t = (m == QLatin1String("dark") || m == QLatin1String("light")) ? m : QStringLiteral("auto");
+    if (t == m_themeMode)
+        return;
+    m_themeMode = t;
+    reload();
+    emit changed();
 }
 
 void Theme::rebuildDerived()
@@ -284,12 +363,8 @@ void Theme::rebuildDerived()
 
 void Theme::watch()
 {
-    const auto paths = m_watcher.files() + m_watcher.directories();
-    if (!paths.isEmpty())
-        m_watcher.removePaths(paths);
-
-    // 换主题会替换符号链接和文件，所以连父目录一起盯着、每次变化后重新挂；
-    // 盯最近一个存在的祖先，这样之后才装 Omarchy 也不用重启。
+    // 换主题会替换符号链接和文件，所以连父目录一起盯着；盯最近一个存在的祖先，
+    // 这样之后才装 Omarchy 也不用重启。
     QString ancestor = m_directory;
     while (!QFileInfo::exists(ancestor) && ancestor != QLatin1String("/"))
         ancestor = QFileInfo(ancestor).absolutePath();
@@ -299,8 +374,24 @@ void Theme::watch()
                            QFileInfo(m_shellToml).absolutePath(), m_shellToml};
     candidates.removeDuplicates();
     candidates.removeAll(QString());
+    QStringList wanted;
     for (const QString &path : candidates) {
-        if (QFileInfo::exists(path) && !m_watcher.files().contains(path) && !m_watcher.directories().contains(path))
+        if (QFileInfo::exists(path))
+            wanted << path;
+    }
+
+    // 只在监视的路径集合真的变了才动 QFileSystemWatcher：先 remove 再 add 会再产生
+    // 一轮文件事件，于是 reload → watch → reload 空转（没装 Omarchy 时祖先目录是家
+    // 目录，家目录里任何写入——比如 HTTP 磁盘缓存——都会启动这个循环，常驻 CPU 不再为 0）。
+    QStringList watched = m_watcher.files() + m_watcher.directories();
+    std::sort(wanted.begin(), wanted.end());
+    std::sort(watched.begin(), watched.end());
+    if (wanted == watched)
+        return;
+    if (!watched.isEmpty())
+        m_watcher.removePaths(m_watcher.files() + m_watcher.directories());
+    for (const QString &path : wanted) {
+        if (!m_watcher.files().contains(path) && !m_watcher.directories().contains(path))
             m_watcher.addPath(path);
     }
 }
@@ -310,24 +401,36 @@ void Theme::reload()
     watch();
 
     const Palette palette = readThemeColors(m_directory + QStringLiteral("/theme/colors.toml"));
-    const bool fromOmarchy = !palette.colors.isEmpty();
-    const bool light = fromOmarchy ? palette.light : false;
+    const bool omarchyPalette = !palette.colors.isEmpty();
 
+    // auto：跟 Omarchy 的主题文件（没有就深色兜底）；设置里强制 dark/light 时用内置兜底调色板。
+    QHash<QString, QColor> colors;
+    bool light = false;
+    bool fromOmarchy = false;
     QString themeName = QStringLiteral("dark");
-    if (fromOmarchy) {
-        const QFileInfo link(m_directory + QStringLiteral("/theme"));
-        if (link.isSymLink())
-            themeName = QFileInfo(link.symLinkTarget()).fileName();
-        else
-            themeName = QStringLiteral("custom");
+    if (m_themeMode == QLatin1String("dark") || m_themeMode == QLatin1String("light")) {
+        light = m_themeMode == QLatin1String("light");
+        colors = light ? fallbackLightColors() : fallbackColors();
+        themeName = m_themeMode;
+    } else {
+        fromOmarchy = omarchyPalette;
+        light = fromOmarchy ? palette.light : false;
+        colors = palette.colors;
+        if (fromOmarchy) {
+            const QFileInfo link(m_directory + QStringLiteral("/theme"));
+            if (link.isSymLink())
+                themeName = QFileInfo(link.symLinkTarget()).fileName();
+            else
+                themeName = QStringLiteral("custom");
+        }
     }
 
-    const bool colorsChanged = palette.colors != m_colors || light != m_light || fromOmarchy != m_fromOmarchy
+    const bool colorsChanged = colors != m_colors || light != m_light || fromOmarchy != m_fromOmarchy
         || themeName != m_name;
     m_fromOmarchy = fromOmarchy;
     m_light = light;
     m_name = themeName;
-    m_colors = palette.colors;
+    m_colors = colors;
     rebuildDerived();
     readTextSize();
     if (colorsChanged)

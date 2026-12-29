@@ -14,7 +14,7 @@ class Http;
 
 // Browsable model over the catalog.
 //
-// 数据来自磁盘上的 SQLite 索引（由 ops-catalog 助手维护，见 cataloghelper.h），
+// 数据来自磁盘上的 SQLite 索引（由 omart-catalog 助手维护，见 cataloghelper.h），
 // 模型本身不持有整张表：只存匹配数、分面、筛选状态和一个小行窗口缓存（按对齐的
 // 块从助手取，每块 kBlockSize 行，最多留几块）。过滤/排序全部在助手进程的 SQL
 // 里做，行按需读取；首次运行或目录更新时由 worker 线程解析 JSON 并重建索引。
@@ -81,10 +81,12 @@ public:
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE QVariantMap get(int row) const;
+    // 设置 → Data：删掉 SQLite 索引和 ETag，重新拉目录 JSON 并建库（后台线程）。
+    Q_INVOKABLE void resetIndex();
     void setInstalled(const QSet<QString> &ids);
 
     // Timings for --bench (milliseconds).
-    int lastParseMs() const { return m_lastIndexMs; }            // worker 建索引总耗时（写 json + ops-catalog index）
+    int lastParseMs() const { return m_lastIndexMs; }            // worker 建索引总耗时（写 json + omart-catalog index）
     int lastBuildMs() const { return m_lastIndexReportedMs; }   // 助手报告的建库耗时（took_ms）
     int lastRebuildMs() const { return m_lastRebuildMs; }       // 一次 rebuild（query 往返 + 模型 reset）
     int lastOpenMs() const { return m_lastOpenMs; }             // 打开索引：起 serve + meta + facets
@@ -92,6 +94,7 @@ public:
     qint64 readyAtMs() const { return m_readyAtMs; }            // 第一次有数据的时间点（traceElapsedMs）
     QString dbPath() const { return CatalogHelper::dbPath(); }
     QString dbEtag() const { return m_etag; }
+    QString builtAt() const { return m_builtAt; }           // meta.built_at 原始值（updatedText 是本地时间显示）
     int helperRequests() const { return m_helper.requestCount(); }
     qint64 helperRequestMs() const { return m_helper.requestMs(); }
     int helperRestarts() const { return m_helper.restartCount(); }
@@ -125,6 +128,8 @@ private:
     void syncInstalledToHelper() const;
 
     void rebuild();
+    void performReset();
+    void maybeRunQueuedReset();
     // 起好 serve 后：校验 meta.schema、读分面/总数/更新时间/ETag。索引不可用（schema
     // 不是 "1"、meta 缺失或为空）时返回 false，并删掉坏库等首次构建重做。
     bool applyFromHelper();
@@ -142,10 +147,12 @@ private:
     QString m_search, m_category, m_kind, m_sort = QStringLiteral("relevance");
     QString m_error;
     QString m_updatedText;
+    QString m_builtAt;
     QString m_etag;
     bool m_loading = false;
     bool m_onlyInstalled = false;
     bool m_revalidating = false;
+    bool m_resetQueued = false;   // 重建/请求还在飞时点了“重置索引”：收尾后立刻重置
     int m_count = 0;
     int m_total = 0;
     mutable QHash<int, RowBlock> m_blocks;

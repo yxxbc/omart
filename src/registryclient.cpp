@@ -201,7 +201,7 @@ void RegistryClient::log(const QString &line) const
 
 QString RegistryClient::defaultBaseUrl()
 {
-    const QByteArray env = qgetenv("OMARCHY_PLUGIN_STORE_REGISTRY");
+    const QByteArray env = qgetenv("OMART_REGISTRY");
     if (!env.isEmpty())
         return QString::fromUtf8(env);
     return QStringLiteral("https://plugins-2.omarchy.org");
@@ -224,7 +224,7 @@ QString RegistryClient::stateDir()
     QString base = QString::fromLocal8Bit(qgetenv("XDG_STATE_HOME"));
     if (base.isEmpty())
         base = QDir::homePath() + QStringLiteral("/.local/state");
-    return base + QStringLiteral("/omarchy-plugin-store");
+    return base + QStringLiteral("/omart");
 }
 
 QString RegistryClient::pluginsDir()
@@ -309,11 +309,11 @@ bool RegistryClient::ensureTrustedKey(QByteArray &key, QString &err)
     }
 
     // Trust on first use, then pin. An explicit override wins for testing.
-    const QByteArray envKey = qgetenv("OMARCHY_PLUGIN_SIGNING_KEY");
+    const QByteArray envKey = qgetenv("OMART_SIGNING_KEY");
     if (!envKey.isEmpty()) {
         const QByteArray raw = Verifier::fromBase64(QString::fromLatin1(envKey));
         if (raw.size() != 32) {
-            err = QStringLiteral("OMARCHY_PLUGIN_SIGNING_KEY is not a 32-byte Ed25519 public key");
+            err = QStringLiteral("OMART_SIGNING_KEY is not a 32-byte Ed25519 public key");
             return false;
         }
         m_key = raw;

@@ -29,6 +29,11 @@ class Theme : public QObject {
     Q_PROPERTY(int textSize READ textSize NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(bool fromOmarchy READ fromOmarchy NOTIFY changed)
+    // 设置对话框里的覆盖项；改了会立刻发 changed()。
+    Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
+    Q_PROPERTY(QString effectiveMode READ effectiveMode NOTIFY changed)
+    Q_PROPERTY(int radiusOverride READ radiusOverride WRITE setRadiusOverride NOTIFY changed)
+    Q_PROPERTY(int textSizeOverride READ textSizeOverride WRITE setTextSizeOverride NOTIFY changed)
 
 public:
     // 测试可传临时目录、假的 hyprctl 和自己的事件套接字。
@@ -47,6 +52,18 @@ public:
     QString name() const { return m_name; }
     bool fromOmarchy() const { return m_fromOmarchy; }
 
+    // "auto"（跟 Omarchy 主题文件）| "dark" | "light"（强制用内置兜底调色板）。
+    QString themeMode() const { return m_themeMode; }
+    void setThemeMode(const QString &mode);
+    // 实际生效的明暗（auto 时来自主题文件 / 背景亮度）。
+    QString effectiveMode() const { return m_light ? QStringLiteral("light") : QStringLiteral("dark"); }
+    // -1 = 跟 Hyprland（Hyprctl/环境变量预览），0..24 = 固定圆角。
+    int radiusOverride() const { return m_radiusOverride; }
+    void setRadiusOverride(int radius);
+    // -1 = 跟 ~/.config/omarchy/shell.toml，9..32 = 固定字号。
+    int textSizeOverride() const { return m_textSizeOverride; }
+    void setTextSizeOverride(int size);
+
     struct Palette {
         QHash<QString, QColor> colors;
         bool light = false;
@@ -62,6 +79,8 @@ private:
     QColor color(const QString &key) const;
     void refreshRounding();
     void readTextSize();
+    void applyRadius();
+    void applyTextSize();
     void rebuildDerived();
     void watch();
 
@@ -74,6 +93,11 @@ private:
     QString m_name = QStringLiteral("dark");
     int m_radius = 0;
     int m_textSize = 12;
+    QString m_themeMode = QStringLiteral("auto");
+    int m_radiusOverride = -1;      // -1 = 跟 Hyprland
+    int m_textSizeOverride = -1;    // -1 = 跟 shell.toml
+    int m_hyprRadius = 0;           // Hyprland 报告的（或 OMART_RADIUS 预览的）原始圆角
+    int m_shellTextSize = 12;       // shell.toml 里的 [font] base-size
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;

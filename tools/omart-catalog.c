@@ -2655,6 +2655,7 @@ STD_FN void std_linebuf(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
 }
 
+
 typedef struct k_L0 k_L0;
 typedef struct k_M0 k_M0;
 typedef struct k_L3 k_L3;
@@ -3863,7 +3864,7 @@ int main(int k_main_argc, char **k_main_argv) {
     }
     if ((strcmp(cmd, ({ static const struct { fj_hdr h; size_t len, cap; char data[6]; } k_lit_ = { {0, FJ_IMMORTAL}, 5, 5, "index" }; (const char *)k_lit_.data; })) == 0)) {
         if ((((int64_t)(a)->n) < 3LL)) {
-            printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[59]; } k_lit_ = { {0, FJ_IMMORTAL}, 58, 58, "usage: ops-catalog index <catalog.json> <db.sqlite> [etag]" }; (const char *)k_lit_.data; })));
+            printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[61]; } k_lit_ = { {0, FJ_IMMORTAL}, 60, 60, "usage: omart-catalog index <catalog.json> <db.sqlite> [etag]" }; (const char *)k_lit_.data; })));
             exit((int)(2LL));
         }
         etag = ({ static const struct { fj_hdr h; size_t len, cap; char data[1]; } k_lit_ = { {0, FJ_IMMORTAL}, 0, 0, "" }; (const char *)k_lit_.data; });
@@ -3885,7 +3886,7 @@ int main(int k_main_argc, char **k_main_argv) {
     }
     if ((strcmp(cmd, ({ static const struct { fj_hdr h; size_t len, cap; char data[6]; } k_lit_ = { {0, FJ_IMMORTAL}, 5, 5, "serve" }; (const char *)k_lit_.data; })) == 0)) {
         if ((((int64_t)(a)->n) < 2LL)) {
-            printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[37]; } k_lit_ = { {0, FJ_IMMORTAL}, 36, 36, "usage: ops-catalog serve <db.sqlite>" }; (const char *)k_lit_.data; })));
+            printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[39]; } k_lit_ = { {0, FJ_IMMORTAL}, 38, 38, "usage: omart-catalog serve <db.sqlite>" }; (const char *)k_lit_.data; })));
             exit((int)(2LL));
         }
         db = (*k_L0_at(a, 1LL));
@@ -3913,7 +3914,7 @@ int main(int k_main_argc, char **k_main_argv) {
         }
         exit((int)(0LL));
     }
-    printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[35]; } k_lit_ = { {0, FJ_IMMORTAL}, 34, 34, "usage: ops-catalog index|serve ..." }; (const char *)k_lit_.data; })));
+    printf("%s\n", kt_err_json(({ static const struct { fj_hdr h; size_t len, cap; char data[37]; } k_lit_ = { {0, FJ_IMMORTAL}, 36, 36, "usage: omart-catalog index|serve ..." }; (const char *)k_lit_.data; })));
     exit((int)(2LL));
     return 0;
 }

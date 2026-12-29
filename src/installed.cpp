@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QVector>
 
 InstalledService::InstalledService(QObject *parent)
     : QObject(parent)
@@ -92,6 +93,45 @@ void InstalledService::finishRefresh(const QByteArray &cliOutput, bool cliOk)
     QVariantList plugins;
     int userCount = 0;
 
+    // 先扫磁盘：~/.config/omarchy/plugins/<dir>/manifest.json 给出 id / 名称 / 版本 /
+    // 目录（version 和 dir 是给设置/更新用的附加字段，`omarchy plugin list --json` 里没有）。
+    struct DiskPlugin {
+        QString entry;
+        QString id;
+        QString name;
+        QString version;
+        QString dir;
+        QJsonObject manifest;
+    };
+    QVector<DiskPlugin> disk;
+    const QDir dir(QDir::homePath() + QStringLiteral("/.config/omarchy/plugins"));
+    if (dir.exists()) {
+        const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QString &entry : entries) {
+            QFile f(dir.filePath(entry + QStringLiteral("/manifest.json")));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            DiskPlugin d;
+            d.entry = entry;
+            d.id = o.value(QStringLiteral("id")).toString(entry);
+            if (d.id.isEmpty())
+                d.id = entry;
+            d.name = o.value(QStringLiteral("name")).toString(d.id);
+            d.version = o.value(QStringLiteral("version")).toString();
+            d.dir = dir.filePath(entry);
+            d.manifest = o;
+            disk.append(d);
+        }
+    }
+    const auto findDisk = [&disk](const QString &id) -> const DiskPlugin * {
+        for (const DiskPlugin &d : disk) {
+            if (d.id == id || d.entry == id)
+                return &d;
+        }
+        return nullptr;
+    };
+
     if (cliOk) {
         const QJsonArray arr = QJsonDocument::fromJson(cliOutput).array();
         for (const QJsonValue &v : arr) {
@@ -100,12 +140,15 @@ void InstalledService::finishRefresh(const QByteArray &cliOutput, bool cliOk)
             if (id.isEmpty() || ids.contains(id))
                 continue;
             const bool firstParty = o.value(QStringLiteral("firstParty")).toBool();
+            const DiskPlugin *d = findDisk(id);
             QVariantMap m;
             m.insert(QStringLiteral("id"), id);
-            m.insert(QStringLiteral("name"), o.value(QStringLiteral("name")).toString(id));
+            m.insert(QStringLiteral("name"), o.value(QStringLiteral("name")).toString(d ? d->name : id));
             m.insert(QStringLiteral("enabled"), o.value(QStringLiteral("enabled")).toBool());
             m.insert(QStringLiteral("firstParty"), firstParty);
             m.insert(QStringLiteral("kinds"), o.value(QStringLiteral("kinds")).toArray().toVariantList());
+            m.insert(QStringLiteral("version"), o.value(QStringLiteral("version")).toString(d ? d->version : QString()));
+            m.insert(QStringLiteral("dir"), d ? d->dir : QString());
             plugins.append(m);
             ids.insert(id);
             // 内置插件（omarchy-shell 会连它们一起列出）不算“已安装”
@@ -116,29 +159,22 @@ void InstalledService::finishRefresh(const QByteArray &cliOutput, bool cliOk)
 
     // Supplement from disk: a plugin folder whose manifest id the shell has not
     // reported yet (or on a machine without the CLI).
-    const QDir dir(QDir::homePath() + QStringLiteral("/.config/omarchy/plugins"));
-    if (dir.exists()) {
-        const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-        for (const QString &entry : entries) {
-            QFile f(dir.filePath(entry + QStringLiteral("/manifest.json")));
-            if (!f.open(QIODevice::ReadOnly))
-                continue;
-            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-            const QString id = o.value(QStringLiteral("id")).toString(entry);
-            if (id.isEmpty() || ids.contains(id))
-                continue;
-            const bool firstParty = id.startsWith(QStringLiteral("omarchy."));
-            QVariantMap m;
-            m.insert(QStringLiteral("id"), id);
-            m.insert(QStringLiteral("name"), o.value(QStringLiteral("name")).toString(id));
-            m.insert(QStringLiteral("enabled"), false);
-            m.insert(QStringLiteral("firstParty"), firstParty);
-            m.insert(QStringLiteral("kinds"), o.value(QStringLiteral("kinds")).toArray().toVariantList());
-            plugins.append(m);
-            ids.insert(id);
-            if (!firstParty)
-                ++userCount;
-        }
+    for (const DiskPlugin &d : disk) {
+        if (ids.contains(d.id))
+            continue;
+        const bool firstParty = d.id.startsWith(QStringLiteral("omarchy."));
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), d.id);
+        m.insert(QStringLiteral("name"), d.name);
+        m.insert(QStringLiteral("enabled"), false);
+        m.insert(QStringLiteral("firstParty"), firstParty);
+        m.insert(QStringLiteral("kinds"), d.manifest.value(QStringLiteral("kinds")).toArray().toVariantList());
+        m.insert(QStringLiteral("version"), d.version);
+        m.insert(QStringLiteral("dir"), d.dir);
+        plugins.append(m);
+        ids.insert(d.id);
+        if (!firstParty)
+            ++userCount;
     }
 
     m_ids = ids;

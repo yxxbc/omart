@@ -3,14 +3,19 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 
-// Right-hand pane: everything known about the selected plugin, plus the actions.
-// It can take the keyboard itself (Tab): Space/Enter then runs the main action
-// (install), Esc closes and returns to the grid.
+// Content of the floating detail card: everything known about the selected
+// plugin, plus the actions. The card around it (scrim, centring, open/close
+// animation, responsive size) lives in Main.qml; this item fills that card and
+// scrolls its content when it overflows.
+//
+// The card can take the keyboard itself: Space/Enter then runs the main action
+// (install), Esc closes the card, and Tab moves between the card and the
+// preview image (which has its own zoom keys).
 Item {
     id: pane
 
     focus: true
-    activeFocusOnTab: true
+    activeFocusOnTab: false
 
     property var detail: ({})
     property string logText: ""
@@ -34,16 +39,20 @@ Item {
     readonly property string monoFamily: Qt.platform.os === "osx" ? "Menlo" : "monospace"
     readonly property string detailKey: (detail.id || "") + "|" + (detail.source || "")
 
+    // Natural height of the whole content column; the card sizes itself to
+    // this (capped to the window) and scrolls once it does not fit.
+    readonly property real contentHeight: scroll.contentHeight
+
     // Two-step removal: first click arms the button, second click removes.
     property bool removeArmed: false
     property bool copied: false
 
     // Action button labels; while this plugin is the busy one they switch to
     // the progressive form and the buttons are disabled.
-    readonly property string installLabel: (busyHere && busyKind === "install") ? qsTr("安装中…") : qsTr("安装")
-    readonly property string removeLabel: (busyHere && busyKind === "remove") ? qsTr("卸载中…")
-                                         : (removeArmed ? qsTr("确认卸载") : qsTr("卸载"))
-    readonly property string updateLabel: (busyHere && busyKind === "update") ? qsTr("更新中…") : qsTr("更新")
+    readonly property string installLabel: (busyHere && busyKind === "install") ? qsTr("Installing…") : qsTr("Install")
+    readonly property string removeLabel: (busyHere && busyKind === "remove") ? qsTr("Removing…")
+                                         : (removeArmed ? qsTr("Confirm remove") : qsTr("Remove"))
+    readonly property string updateLabel: (busyHere && busyKind === "update") ? qsTr("Updating…") : qsTr("Update")
 
     // Type scale follows `omarchy display text size`.
     readonly property int fsSmall: theme.textSize - 1
@@ -66,9 +75,12 @@ Item {
     readonly property color warnText: theme.light ? Qt.darker(theme.colors.warn, 1.8) : theme.colors.warn
     readonly property color dangerText: theme.light ? Qt.darker(theme.colors.danger, 1.4) : theme.colors.danger
 
-    // The keyboard belongs to the pane itself, not to one of its text fields.
-    readonly property bool keyboardFocused: activeFocus && Window.activeFocusItem === pane
-    // The main action (Space / Enter with the pane focused): install when it can.
+    // The keyboard belongs to the card itself (or to the preview image, whose
+    // zoom keys live there), not to one of its text fields. (`activeFocus` on
+    // the card is not set when a descendant holds it, so compare with the
+    // window's active item directly.)
+    readonly property bool keyboardFocused: Window.activeFocusItem === pane || Window.activeFocusItem === viewer
+    // The main action (Space / Enter with the card focused): install when it can.
     readonly property bool canInstall: !installed && installable && omarchyAvailable && !busy
 
     function primaryAction() {
@@ -108,14 +120,24 @@ Item {
             event.accepted = false;
         }
     }
+    // Tab inside the card goes to the preview image (when there is one); the
+    // grid behind the scrim never gets the keyboard back by tabbing.
+    Keys.onTabPressed: function(event) {
+        if (viewer.visible)
+            viewer.forceActiveFocus();
+        event.accepted = true;
+    }
+    Keys.onBacktabPressed: function(event) {
+        event.accepted = true;
+    }
 
     readonly property string image: (detail.detailImage && detail.detailImage.length) ? detail.detailImage
                                  : ((detail.thumbnail && detail.thumbnail.length) ? detail.thumbnail : "")
 
     readonly property var badges: {
         var b = [];
-        if (detail.builtin === true) b.push(qsTr("内置插件"));
-        if (detail.builtin === true && detail.installed === true) b.push(qsTr("已安装"));
+        if (detail.builtin === true) b.push(qsTr("Built-in"));
+        if (detail.builtin === true && detail.installed === true) b.push(qsTr("Installed"));
         if (detail.version) b.push("v" + detail.version);
         if (detail.kind) b.push(detail.kind);
         if (detail.categoryLabel || detail.category) b.push(detail.categoryLabel || detail.category);
@@ -123,9 +145,9 @@ Item {
         if (detail.rating > 0) b.push("★ " + Number(detail.rating).toFixed(1));
         if (detail.stars > 0) b.push("★ " + detail.stars);
         if (detail.downloads > 0) b.push("↓ " + detail.downloads);
-        if (detail.verification === "verified") b.push("已验证");
-        else if (detail.verification === "unverified") b.push("未验证");
-        else if (detail.verification === "registry") b.push("注册表");
+        if (detail.verification === "verified") b.push(qsTr("Verified"));
+        else if (detail.verification === "unverified") b.push(qsTr("Unverified"));
+        else if (detail.verification === "registry") b.push(qsTr("Registry"));
         return b;
     }
 
@@ -135,11 +157,13 @@ Item {
     }
 
     // A different plugin came up (or the same one after a stale state): reset
-    // the confirm/copied affordances.
+    // the confirm/copied affordances, the preview zoom and the scroll position.
     onDetailKeyChanged: {
         disarm();
         copied = false;
         copyTimer.stop();
+        viewer.reset();
+        scroll.contentY = 0;
     }
     onBusyChanged: {
         if (busy)
@@ -156,11 +180,6 @@ Item {
         id: copyTimer
         interval: 1600
         onTriggered: pane.copied = false
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        color: theme.colors.bgAlt
     }
 
     // Flickable rather than ScrollView: the attached ScrollBar gets sized and
@@ -237,26 +256,15 @@ Item {
                 color: theme.colors.border
             }
 
-            // ---- preview image ------------------------------------------
-            Rectangle {
+            // ---- preview image (zoomable) --------------------------------
+            ImageViewer {
+                id: viewer
+                objectName: "imageViewer"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(260, width * 0.62)
+                Layout.preferredHeight: Math.min(400, Math.round(width * 0.56))
                 visible: pane.image.length > 0
-                radius: theme.radius
-                color: theme.colors.bg
-                border.width: 1
-                border.color: theme.colors.border
-                clip: true
-
-                Image {
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    source: pane.image
-                    sourceSize.width: Math.round(pane.width * 2)
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
-                    cache: true
-                }
+                source: pane.image
+                onFocusReturnRequested: pane.forceActiveFocus()
             }
 
             // ---- badges ---------------------------------------------------
@@ -397,7 +405,7 @@ Item {
                     border.color: pageMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("页面")
+                        text: qsTr("Page")
                         color: theme.colors.fg
                         font.pixelSize: pane.fsBody
                     }
@@ -419,7 +427,7 @@ Item {
                     border.color: repoMouse.containsMouse ? theme.colors.borderStrong : theme.colors.border
                     Text {
                         anchors.centerIn: parent
-                        text: qsTr("仓库")
+                        text: qsTr("Repo")
                         color: theme.colors.fg
                         font.pixelSize: pane.fsBody
                     }
@@ -444,7 +452,7 @@ Item {
                     id: builtinNote
                     anchors.fill: parent
                     anchors.margins: 10
-                    text: qsTr("内置插件：随 Omarchy 一起提供，不能卸载或更新。")
+                    text: qsTr("Built-in plugin: ships with Omarchy and cannot be removed or updated.")
                     color: theme.colors.fgMuted
                     font.pixelSize: pane.fsMeta
                     wrapMode: Text.Wrap
@@ -454,7 +462,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 visible: !pane.omarchyAvailable
-                text: qsTr("未检测到 omarchy 命令：这里只能浏览，安装/卸载需在 Omarchy (Arch Linux) 上进行。")
+                text: qsTr("The omarchy command was not found: this is a browse-only preview. Install and remove on Omarchy (Arch Linux).")
                 color: theme.colors.fgDim
                 font.pixelSize: pane.fsSmall
                 wrapMode: Text.Wrap
@@ -471,7 +479,7 @@ Item {
                     id: notInstallable
                     anchors.fill: parent
                     anchors.margins: 10
-                    text: (detail.installNote ? detail.installNote + "\n" : "") + qsTr("此条目不能一键安装，请按仓库说明手动设置。")
+                    text: (detail.installNote ? detail.installNote + "\n" : "") + qsTr("This entry cannot be installed in one step; follow the repository instructions to set it up.")
                     color: pane.warnText
                     font.pixelSize: pane.fsMeta
                     wrapMode: Text.Wrap
@@ -492,7 +500,7 @@ Item {
                         anchors.margins: 10
                         spacing: 3
                         Text {
-                            text: modelData.title || modelData.kind || qsTr("提示")
+                            text: modelData.title || modelData.kind || qsTr("Notice")
                             color: modelData.tone === "danger" ? pane.dangerText : pane.warnText
                             font.pixelSize: pane.fsBody
                             font.bold: true
@@ -603,7 +611,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 100 } }
                     Text {
                         anchors.centerIn: parent
-                        text: pane.copied ? qsTr("已复制") : qsTr("复制")
+                        text: pane.copied ? qsTr("Copied") : qsTr("Copy")
                         color: pane.copied ? "#0b0c10"
                              : (copyMouse.containsMouse ? theme.colors.fg : theme.colors.fgMuted)
                         font.pixelSize: pane.fsSmall
@@ -631,7 +639,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: qsTr("能力与访问")
+                    text: qsTr("Capabilities and access")
                     color: theme.colors.fg
                     font.pixelSize: pane.fsBody
                     font.bold: true
@@ -665,7 +673,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: qsTr("版本")
+                    text: qsTr("Versions")
                     color: theme.colors.fg
                     font.pixelSize: pane.fsBody
                     font.bold: true
@@ -682,7 +690,7 @@ Item {
                         }
                         Text {
                             visible: !!modelData.yanked
-                            text: qsTr("已撤回")
+                            text: qsTr("Yanked")
                             color: pane.dangerText
                             font.pixelSize: pane.fsSmall
                         }
@@ -715,7 +723,7 @@ Item {
                 Layout.bottomMargin: 20
                 spacing: 4
                 Text {
-                    text: qsTr("安装日志")
+                    text: qsTr("Install log")
                     color: theme.colors.fg
                     font.pixelSize: pane.fsBody
                     font.bold: true

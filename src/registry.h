@@ -86,6 +86,10 @@ public:
     void setCategory(const QString &v);
     void setTag(const QString &v);
     void setSort(const QString &v);
+    // 设置里的自定义注册表基址：空串 = 沿用自动探测（plugins.omarchy.org → plugins-2.omarchy.org）；
+    // 非空 = 直接用这个基址，不再探测。之前加载过的话会立刻按新源重载。
+    void setForcedBase(const QString &base);
+    QString forcedBase() const { return m_forcedBase; }
 
 signals:
     void countChanged();
@@ -108,6 +112,8 @@ private:
 
     Http *m_http = nullptr;
     QString m_base;
+    QString m_forcedBase;       // 设置里的自定义基址（"https://…"，无尾斜杠）；空 = 自动探测
+    bool m_reloadRequested = false; // reload() 至少被叫过一次（强制源变化时才知道要不要立刻重载）
     bool m_resolved = false;
     bool m_probing = false;
     bool m_pendingLoad = false;

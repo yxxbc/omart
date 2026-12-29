@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 
 // One plugin tile in the grid. `selected` follows the keyboard cursor
-// (GridView.currentIndex); `opened` marks the card whose detail pane is open.
+// (GridView.currentIndex); `opened` marks the plugin whose floating detail
+// card is open.
 Rectangle {
     id: card
 
@@ -120,7 +121,7 @@ Rectangle {
                 Text {
                     id: installedText
                     anchors.centerIn: parent
-                    text: qsTr("已安装")
+                    text: qsTr("Installed")
                     color: "#0b0c10"
                     font.pixelSize: theme.textSize - 1
                     font.bold: true
@@ -139,7 +140,7 @@ Rectangle {
                 Text {
                     id: manualText
                     anchors.centerIn: parent
-                    text: qsTr("需手动安装")
+                    text: qsTr("Manual install")
                     color: "#171003"
                     font.pixelSize: theme.textSize - 1
                     font.bold: true

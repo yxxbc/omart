@@ -54,13 +54,13 @@ CatalogHelper::~CatalogHelper()
 
 QString CatalogHelper::helperPath()
 {
-    const QString env = qEnvironmentVariable("OMARCHY_PLUGIN_STORE_CATALOG_HELPER");
+    const QString env = qEnvironmentVariable("OMART_CATALOG_HELPER");
     if (!env.isEmpty())
         return env;
-    const QString next = QCoreApplication::applicationDirPath() + QStringLiteral("/ops-catalog");
+    const QString next = QCoreApplication::applicationDirPath() + QStringLiteral("/omart-catalog");
     if (QFileInfo::exists(next))
         return next;
-    return QStringLiteral("ops-catalog");
+    return QStringLiteral("omart-catalog");
 }
 
 QString CatalogHelper::dbPath()
@@ -299,7 +299,7 @@ CatalogHelper::QueryResult CatalogHelper::query(const QString &q, const QString 
     };
     QJsonObject r;
     if (!send(req, r)) {
-        out.error = QStringLiteral("catalog helper 无响应");
+        out.error = QStringLiteral("catalog helper did not respond");
         return out;
     }
     if (!r.value(QLatin1String("ok")).toBool()) {
@@ -327,20 +327,20 @@ CatalogHelper::IndexResult CatalogHelper::indexFile(const QString &jsonPath, con
     IndexResult res;
     QProcess p;
     p.setProgram(helperPath());
-    // 用法：ops-catalog index <catalog.json> <db.sqlite> [etag]（etag 是位置参数）。
+    // 用法：omart-catalog index <catalog.json> <db.sqlite> [etag]（etag 是位置参数）。
     QStringList args{QStringLiteral("index"), jsonPath, dbPath};
     if (!etag.isEmpty())
         args << etag;
     p.setArguments(args);
     p.start();
     if (!p.waitForStarted(5000)) {
-        res.error = QStringLiteral("无法启动 %1").arg(helperPath());
+        res.error = QStringLiteral("Could not start %1").arg(helperPath());
         return res;
     }
     if (!p.waitForFinished(120000)) {
         p.kill();
         p.waitForFinished(1000);
-        res.error = QStringLiteral("建索引超时");
+        res.error = QStringLiteral("Index build timed out");
         return res;
     }
     const QByteArray out = p.readAllStandardOutput();
@@ -364,7 +364,7 @@ CatalogHelper::IndexResult CatalogHelper::indexFile(const QString &jsonPath, con
         if (res.error.isEmpty())
             res.error = QString::fromUtf8(err.trimmed());
         if (res.error.isEmpty())
-            res.error = QStringLiteral("ops-catalog index 失败 (exit %1)").arg(p.exitCode());
+            res.error = QStringLiteral("omart-catalog index failed (exit %1)").arg(p.exitCode());
     }
     return res;
 }
