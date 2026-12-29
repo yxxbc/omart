@@ -124,7 +124,7 @@ Settings (`Ctrl+,`) and Updates (`Ctrl+U`) are floating overlays in the same sty
 
 **Updates** checks every git-managed plugin in `~/.config/omarchy/plugins` with `git fetch` and compares `HEAD` with `FETCH_HEAD` (the same test `omarchy plugin update` makes before a fast-forward), lists what's behind, and updates one or all through the CLI. Non-git plugins are shown as *Not tracked*.
 
-**omart updates itself through [wmlUpdate](https://github.com/yxxbc/wmlUpdate).** The engine (download, SHA-256 verification, resume, state, rollback) stays in the `wml-update` sidecar, which omart drives over the NDJSON protocol (`wml-update --config updater.json --json check|update`) — the same config/manifest format any other app can reuse. No GitHub API is involved: the source is a static manifest (`updates/manifest.json` in this repo, fetched from `raw.githubusercontent.com`). How the update is applied depends on how omart was installed:
+**omart updates itself through [wmlUpdate](https://github.com/yxxbc/wmlUpdate).** The engine (download, SHA-256 verification, resume, state, rollback) stays in the `wml-update` sidecar, which omart drives over the NDJSON protocol (`wml-update --config updater.json --json check|update`) — the same config/manifest format any other app can reuse. No GitHub API is involved: the source is a static manifest published as a release asset (`https://github.com/yxxbc/omart/releases/latest/download/manifest.json`, mirrored at `updates/manifest.json`). How the update is applied depends on how omart was installed:
 
 | Install | How it's detected | Check | Apply |
 | --- | --- | --- | --- |
