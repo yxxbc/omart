@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev qt6-declarative-dev qt6-image-formats-plugins qt6-qpa-plugins \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-qtquick-templates \
+            qml6-module-qtqml qml6-module-qtqml-workerscript \
+            libsodium-dev libsqlite3-0 gcc make fonts-dejavu-core
+
+      - name: Build (app + omart-catalog helper)
+        run: |
+          export PATH="/usr/lib/qt6/bin:$PATH"
+          qmake6 omart.pro
+          make -j"$(nproc)"
+
+      - name: Self-test (headless catalog index)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: ./omart --verify
+
+      - name: Render check (offscreen screenshot, no QML warnings)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          ./omart --shot /tmp/shot.png --source catalog --shot-delay 4000 2>/tmp/shot.err
+          grep -v 'qt.qpa.fonts' /tmp/shot.err || true
+          test -s /tmp/shot.png

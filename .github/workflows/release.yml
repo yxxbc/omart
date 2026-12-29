@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without the leading v (e.g. 0.5.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Install Qt 6 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev qt6-declarative-dev qt6-image-formats-plugins \
+            libsodium-dev libsqlite3-0 gcc make ca-certificates
+
+      - name: Resolve version
+        id: v
+        run: |
+          V="${{ inputs.version }}"
+          if [ -z "$V" ]; then V="${GITHUB_REF_NAME#v}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Build omart
+        run: |
+          export PATH="/usr/lib/qt6/bin:$PATH"
+          qmake6 omart.pro
+          make -j"$(nproc)"
+
+      - name: Build wml-update sidecar
+        run: |
+          git clone --depth 1 https://github.com/yxxbc/wmlUpdate.git /tmp/wmlUpdate
+          (cd /tmp/wmlUpdate && go build -trimpath -o "$GITHUB_WORKSPACE/wml-update" ./cmd/wml-update)
+
+      - name: Package bundle
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          mkdir -p stage dist
+          cp omart omart-catalog wml-update stage/
+          tar -C stage -czf "dist/omart-${V}-linux-${{ matrix.arch }}.tar.gz" omart omart-catalog wml-update
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: dist/omart-*-linux-${{ matrix.arch }}.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Build wml-update (publish tool)
+        run: |
+          git clone --depth 1 https://github.com/yxxbc/wmlUpdate.git /tmp/wmlUpdate
+          (cd /tmp/wmlUpdate && go build -trimpath -o "$GITHUB_WORKSPACE/wml-update" ./cmd/wml-update)
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Resolve version
+        id: v
+        run: |
+          V="${{ inputs.version }}"
+          if [ -z "$V" ]; then V="${GITHUB_REF_NAME#v}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Publish manifest (static wmlUpdate manifest + checksums)
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          ls -la dist
+          cat > publish.json <<EOF
+          {
+            "app_id": "yxxbc.omart",
+            "version": "${V}",
+            "channel": "stable",
+            "notes": "omart ${V}",
+            "assets": [
+              {"path": "dist/omart-${V}-linux-amd64.tar.gz", "url": "omart-${V}-linux-amd64.tar.gz", "os": "linux", "arch": "amd64", "format": "tar.gz"},
+              {"path": "dist/omart-${V}-linux-arm64.tar.gz", "url": "omart-${V}-linux-arm64.tar.gz", "os": "linux", "arch": "arm64", "format": "tar.gz"}
+            ]
+          }
+          EOF
+          ./wml-update publish --spec publish.json --out out \
+            --base-url "https://github.com/yxxbc/omart/releases/download/v${V}"
+          ls -la out
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          gh release create "v${V}" out/*.tar.gz out/manifest.json out/checksums.txt \
+            --title "omart ${V}" --notes "Self-update via wmlUpdate; see README."
+
+      - name: Commit updates/manifest.json to master
+        run: |
+          cp out/manifest.json updates/manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates/manifest.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "release: updates/manifest.json for v${{ steps.v.outputs.version }}"
+          git push origin master

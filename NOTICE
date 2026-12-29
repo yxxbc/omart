@@ -1,0 +1,22 @@
+omart
+Copyright (c) 2026 yxxbc — MIT License (see LICENSE).
+
+Third-party and attribution notes
+
+- src/theme.{h,cpp}: the live theme watching, Hyprland rounding and palette
+  alias handling follow the Omarchy app template / Omacut (MIT, David
+  Heinemeier Hansson), https://github.com/omacom/omacut.
+
+- docs/images/only-omarchy-*.svg uses the Omarchy mark to say "Only Omarchy can
+  do this". Omarchy is a project of its authors; the mark is used descriptively
+  and is not covered by this project's MIT license.
+
+- tools/omart-catalog.fj is written in Fujine and compiled to tools/omart-catalog.c
+  with the Fujine compiler. The generated C is built here with the system C compiler.
+
+- The self-update engine is wml-update (https://github.com/yxxbc/wmlUpdate,
+  Apache-2.0). It is not vendored: the package builds it from source, and it is
+  called as a separate process (NDJSON) — see docs in updates/README.md.
+
+- Preview images and plugin metadata come from plugins.omarchy.org at runtime;
+  nothing from that catalog is bundled.

@@ -394,7 +394,7 @@ UpdateService::AppApplyResult installFromArtifact(const QString &artifactPath, c
         r.log = log;
         return r;
     }
-    QString newExe, newHelper;
+    QString newExe, newHelper, newWml;
     QDirIterator it(extractDir, QDir::Files | QDir::Executable | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString f = it.next();
@@ -406,6 +406,8 @@ UpdateService::AppApplyResult installFromArtifact(const QString &artifactPath, c
             newExe = f;
         else if (base == QLatin1String("omart-catalog"))
             newHelper = f;
+        else if (base == QLatin1String("wml-update"))
+            newWml = f;
     }
     if (newExe.isEmpty()) {
         r.error = QStringLiteral("archive has no omart binary");
@@ -451,6 +453,12 @@ UpdateService::AppApplyResult installFromArtifact(const QString &artifactPath, c
         const QString destHelper = destDir + QStringLiteral("/omart-catalog");
         if (installFile(newHelper, destHelper, true))
             log += QStringLiteral("replaced %1\n").arg(destHelper);
+    }
+    if (!newWml.isEmpty()) {
+        // The sidecar travels with the bundle when the release ships it.
+        const QString destWml = destDir + QStringLiteral("/wml-update");
+        if (installFile(newWml, destWml, true))
+            log += QStringLiteral("replaced %1\n").arg(destWml);
     }
     Q_UNUSED(artifactName)
     r.ok = true;
