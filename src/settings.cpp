@@ -27,7 +27,7 @@ namespace {
 // 不走 GitHub API：仓库里一份静态的 wmlUpdate manifest（raw.githubusercontent.com，无速率限制、无需鉴权）。
 // 自身更新的检查/下载/校验/状态都由 wml-update（github.com/yxxbc/wmlUpdate）按这份清单完成。
 const QString kDefaultAppUpdateFeed =
-    QStringLiteral("https://raw.githubusercontent.com/yxxbc/omart/master/updates/manifest.json");
+    QStringLiteral("https://raw.githubusercontent.com/yxxbc/omart/main/updates/manifest.json");
 
 QString normalizeThemeMode(const QString &mode)
 {

@@ -3,7 +3,7 @@
 `manifest.json` is the static release manifest [wmlUpdate](https://github.com/yxxbc/wmlUpdate)
 reads for omart's self-update (`source.type: "static"` — no GitHub API, no rate limits).
 omart's `UpdateService` points `wml-update` at this file by default
-(`https://raw.githubusercontent.com/yxxbc/omart/master/updates/manifest.json`).
+(`https://raw.githubusercontent.com/yxxbc/omart/main/updates/manifest.json`).
 
 ## Cutting a release
 
@@ -19,7 +19,7 @@ omart's `UpdateService` points `wml-update` at this file by default
 
    ```sh
    wml-update publish --spec release-spec.json --out updates \
-       --base-url https://raw.githubusercontent.com/yxxbc/omart/master/updates
+       --base-url https://raw.githubusercontent.com/yxxbc/omart/main/updates
    ```
 
    with a spec like:
