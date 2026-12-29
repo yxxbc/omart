@@ -8,7 +8,7 @@ import QtQuick.Window
 // animation, responsive size) lives in Main.qml; this item fills that card and
 // scrolls its content when it overflows.
 //
-// The card can take the keyboard itself: Space/Enter then runs the main action
+// The card can take the keyboard itself: Space closes it, Enter runs the main action
 // (install), Esc closes the card, and Tab moves between the card and the
 // preview image (which has its own zoom keys).
 Item {
@@ -80,7 +80,7 @@ Item {
     // the card is not set when a descendant holds it, so compare with the
     // window's active item directly.)
     readonly property bool keyboardFocused: Window.activeFocusItem === pane || Window.activeFocusItem === viewer
-    // The main action (Space / Enter with the card focused): install when it can.
+    // The main action (Enter with the card focused): install when it can.
     readonly property bool canInstall: !installed && installable && omarchyAvailable && !busy
 
     function primaryAction() {
@@ -88,9 +88,10 @@ Item {
             installRequested();
     }
 
+    // Space toggles the card like the ? sheet: grid Space opens it, card Space closes it.
     Keys.onSpacePressed: function(event) {
         if (pane.keyboardFocused) {
-            pane.primaryAction();
+            pane.closeRequested();
             event.accepted = true;
         } else {
             event.accepted = false;

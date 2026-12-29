@@ -545,7 +545,7 @@ Item {
                         }
                         Hint {
                             Layout.fillWidth: true
-                            text: qsTr("App update feed: a GitHub releases API URL (reads tag_name) or a plain-text version file. Leave empty to skip the app update check.")
+                            text: qsTr("App update manifest: a static wmlUpdate manifest.json (checked, downloaded and verified by wml-update). Leave empty to skip the app update check.")
                         }
                     }
 

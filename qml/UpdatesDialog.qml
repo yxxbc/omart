@@ -425,14 +425,14 @@ Item {
                         Hint {
                             Layout.fillWidth: true
                             visible: settings.appUpdateFeed.length === 0
-                            text: qsTr("App update check is off (empty feed URL in Settings).")
+                            text: qsTr("App update check is off (empty manifest URL in Settings).")
                         }
                         Hint {
                             Layout.fillWidth: true
                             visible: settings.appUpdateFeed.length > 0 && updates.appUpdateError.length === 0
                                      && updates.latestAppVersion.length === 0
                                      && (updates.checking || updates.lastChecked.length === 0)
-                            text: updates.checking ? qsTr("Checking the release feed…") : qsTr("Not checked yet.")
+                            text: updates.checking ? qsTr("Checking the release manifest…") : qsTr("Not checked yet.")
                         }
                         // 自身更新日志（applyAppUpdate 的步骤输出）
                         Rectangle {

@@ -29,15 +29,16 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 #include <QVersionNumber>
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <memory>
 
 namespace {
 
 // Http::getJson 的 tag（CatalogModel / RegistryModel 只认自己的 tag，不会串）。
-const char kAppUpdateTag[] = "app-update";
 const QString kFallbackReleasesUrl = QStringLiteral("https://github.com/yxxbc/omart/releases");
 
 QString firstLine(const QString &text)
@@ -235,112 +236,6 @@ bool runProc(const QString &program, const QStringList &args, const QString &cwd
     return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
 }
 
-// 阻塞 GET（worker 线程里用自己临时的 QNetworkAccessManager，不碰界面线程那个）。
-QByteArray blockingGet(const QString &url, int timeoutMs, QString *error)
-{
-    QNetworkAccessManager nam;
-    QNetworkRequest req{QUrl(url)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("omart/") + QCoreApplication::applicationVersion());
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setTransferTimeout(timeoutMs);
-    QNetworkReply *reply = nam.get(req);
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    bool timedOut = false;
-    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
-        timedOut = true;
-        loop.quit();
-    });
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    timer.start(timeoutMs + 500);
-    loop.exec();
-    timer.stop();
-    if (timedOut && !reply->isFinished())
-        reply->abort();
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const QByteArray body = reply->readAll();
-    const QNetworkReply::NetworkError err = reply->error();
-    const QString errString = reply->errorString();
-    reply->deleteLater();
-    if (status == 200 && err == QNetworkReply::NoError)
-        return body;
-    if (error)
-        *error = status != 0 ? QStringLiteral("HTTP %1").arg(status) : (errString.isEmpty() ? QStringLiteral("network error") : errString);
-    return {};
-}
-
-// 从发布 feed 的 assets 里挑当前平台能用的归档，再找它旁边的 .sha256 资产。
-struct PickedAsset {
-    QString name;
-    QString url;
-    QString shaUrl;
-};
-
-PickedAsset pickAsset(const QJsonArray &assets)
-{
-    struct A {
-        QString name;
-        QString url;
-    };
-    QVector<A> list;
-    for (const QJsonValue &v : assets) {
-        const QJsonObject o = v.toObject();
-        const QString n = o.value(QStringLiteral("name")).toString();
-        const QString u = o.value(QStringLiteral("browser_download_url")).toString();
-        if (!n.isEmpty() && (u.startsWith(QStringLiteral("https://")) || u.startsWith(QStringLiteral("http://"))))
-            list.push_back({n, u});
-    }
-    const QString arch = QSysInfo::currentCpuArchitecture(); // "arm64" / "x86_64"
-    const bool arm = arch.contains(QStringLiteral("arm"), Qt::CaseInsensitive) || arch.contains(QStringLiteral("aarch64"));
-    const QStringList archAliases = arm ? QStringList{QStringLiteral("aarch64"), QStringLiteral("arm64")}
-                                        : QStringList{QStringLiteral("x86_64"), QStringLiteral("amd64"), QStringLiteral("x64")};
-
-    PickedAsset out;
-    A chosen;
-    for (const A &a : list) {
-        const QString n = a.name.toLower();
-        if (n.endsWith(QStringLiteral(".sha256")) || n.endsWith(QStringLiteral(".sig")))
-            continue;
-        if (n.contains(QStringLiteral("linux")) && n.contains(QStringLiteral("omart"))) {
-            for (const QString &al : archAliases) {
-                if (n.contains(al)) {
-                    chosen = a;
-                    break;
-                }
-            }
-        }
-        if (!chosen.name.isEmpty())
-            break;
-    }
-    if (chosen.name.isEmpty()) {
-        for (const A &a : list) {
-            const QString n = a.name.toLower();
-            if (n.endsWith(QStringLiteral(".sha256")) || n.endsWith(QStringLiteral(".sig")))
-                continue;
-            for (const QString &al : archAliases) {
-                if (n.contains(al) && (n.contains(QStringLiteral("linux")) || n.endsWith(QStringLiteral(".tar.gz")))) {
-                    chosen = a;
-                    break;
-                }
-            }
-            if (!chosen.name.isEmpty())
-                break;
-        }
-    }
-    if (chosen.name.isEmpty())
-        return out;
-    out.name = chosen.name;
-    out.url = chosen.url;
-    for (const A &a : list) {
-        if (a.name == chosen.name + QStringLiteral(".sha256")) {
-            out.shaUrl = a.url;
-            break;
-        }
-    }
-    return out;
-}
-
 // worker：在 git 检出里 fetch origin，比较 HEAD 与 FETCH_HEAD。
 UpdateService::GitAppCheckResult gitCheckApp(const QString &root)
 {
@@ -454,14 +349,13 @@ UpdateService::AppApplyResult applyGitWorker(const QString &root)
     return r;
 }
 
-// worker：独立二进制安装的自身更新 = 下载资产 + 校验 sha256 + 解包 + smoke + 原子替换。
-UpdateService::AppApplyResult applyStandaloneWorker(const QString &assetUrl, const QString &shaUrl, const QString &assetName)
+// worker：把 wml-update 下载并校验好的归档装进当前安装目录（解包、smoke、原子替换两个二进制）。
+UpdateService::AppApplyResult installFromArtifact(const QString &artifactPath, const QString &artifactName)
 {
     UpdateService::AppApplyResult r;
     QString log;
     const QString destDir = QFileInfo(QCoreApplication::applicationFilePath()).absolutePath();
     const QString destExe = destDir + QStringLiteral("/omart");
-    // 目标目录必须可写（写个探测文件试试）。
     {
         QFile probe(destDir + QStringLiteral("/.omart-update-probe"));
         if (!probe.open(QIODevice::WriteOnly)) {
@@ -471,59 +365,13 @@ UpdateService::AppApplyResult applyStandaloneWorker(const QString &assetUrl, con
         probe.close();
         probe.remove();
     }
-    QString err;
-    log += QStringLiteral("$ download %1\n").arg(assetName.isEmpty() ? assetUrl : assetName);
-    const QByteArray blob = blockingGet(assetUrl, 120000, &err);
-    if (blob.isEmpty()) {
-        r.error = QStringLiteral("download failed: %1").arg(err);
-        r.log = log;
+    if (!QFileInfo::exists(artifactPath)) {
+        r.error = QStringLiteral("the downloaded artifact is missing: %1").arg(artifactPath);
         return r;
     }
-    if (!shaUrl.isEmpty()) {
-        const QByteArray shaText = blockingGet(shaUrl, 30000, &err);
-        if (shaText.isEmpty()) {
-            r.error = QStringLiteral("cannot fetch the checksum: %1").arg(err);
-            r.log = log;
-            return r;
-        }
-        const QString text = QString::fromLatin1(shaText).trimmed();
-        const QRegularExpression hex(QStringLiteral("\\b[0-9a-fA-F]{64}\\b"));
-        const auto m = hex.match(text);
-        if (!m.hasMatch()) {
-            r.error = QStringLiteral("checksum file has no sha256");
-            r.log = log;
-            return r;
-        }
-        const QString got = QString::fromLatin1(QCryptographicHash::hash(blob, QCryptographicHash::Sha256).toHex());
-        if (got.compare(m.captured(0), Qt::CaseInsensitive) != 0) {
-            r.error = QStringLiteral("sha256 mismatch: expected %1, got %2").arg(m.captured(0), got);
-            r.log = log;
-            return r;
-        }
-        log += QStringLiteral("sha256 %1 verified\n").arg(got.left(12));
-    } else {
-        log += QStringLiteral("warning: no .sha256 asset to check against\n");
-    }
-
-    const QTemporaryDir tmp;
-    if (!tmp.isValid()) {
-        r.error = QStringLiteral("cannot create a temporary directory");
-        return r;
-    }
-    const QString assetPath = tmp.path() + QStringLiteral("/") + (assetName.isEmpty() ? QStringLiteral("update.tar.gz") : assetName);
-    {
-        QFile f(assetPath);
-        if (!f.open(QIODevice::WriteOnly) || f.write(blob) != blob.size()) {
-            r.error = QStringLiteral("cannot write the downloaded file");
-            return r;
-        }
-    }
-    // 列表检查：拒绝绝对路径与 ".."，只接受普通文件/目录。
-    const QString listing = QString::fromUtf8(blob); // unused for tar; real listing below
-    Q_UNUSED(listing)
     QString tarOut;
-    if (!runProc(QStringLiteral("tar"), {QStringLiteral("-tzf"), assetPath}, {}, 60000, &tarOut)) {
-        r.error = QStringLiteral("downloaded file is not a tar.gz");
+    if (!runProc(QStringLiteral("tar"), {QStringLiteral("-tzf"), artifactPath}, {}, 60000, &tarOut)) {
+        r.error = QStringLiteral("the artifact is not a tar.gz");
         r.log = log;
         return r;
     }
@@ -534,14 +382,18 @@ UpdateService::AppApplyResult applyStandaloneWorker(const QString &assetUrl, con
             return r;
         }
     }
+    const QTemporaryDir tmp;
+    if (!tmp.isValid()) {
+        r.error = QStringLiteral("cannot create a temporary directory");
+        return r;
+    }
     const QString extractDir = tmp.path() + QStringLiteral("/x");
     QDir().mkpath(extractDir);
-    if (!runProc(QStringLiteral("tar"), {QStringLiteral("-xzf"), assetPath, QStringLiteral("-C"), extractDir}, {}, 60000, &log)) {
+    if (!runProc(QStringLiteral("tar"), {QStringLiteral("-xzf"), artifactPath, QStringLiteral("-C"), extractDir}, {}, 60000, &log)) {
         r.error = QStringLiteral("extract failed");
         r.log = log;
         return r;
     }
-    // 在解出来的树里找 omart / omart-catalog（最多三层）。
     QString newExe, newHelper;
     QDirIterator it(extractDir, QDir::Files | QDir::Executable | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (it.hasNext()) {
@@ -600,6 +452,7 @@ UpdateService::AppApplyResult applyStandaloneWorker(const QString &assetUrl, con
         if (installFile(newHelper, destHelper, true))
             log += QStringLiteral("replaced %1\n").arg(destHelper);
     }
+    Q_UNUSED(artifactName)
     r.ok = true;
     r.relaunch = true;
     r.log = log;
@@ -618,28 +471,21 @@ UpdateService::UpdateService(InstalledService *installed, Installer *installer, 
 {
     detectInstall();
     connect(m_installer, &Installer::finished, this, &UpdateService::onInstallerFinished);
-    connect(m_http, &Http::got, this, [this](const QString &tag, const QByteArray &body) {
-        if (tag != QLatin1String(kAppUpdateTag) || !m_appPending)
-            return;
-        m_appPending = false;
-        parseAppFeed(body);
-        maybeFinishCheck();
-    });
-    connect(m_http, &Http::failed, this, [this](const QString &tag, const QString &error) {
-        if (tag != QLatin1String(kAppUpdateTag) || !m_appPending)
-            return;
-        m_appPending = false;
-        m_appUpdateAvailable = false;
-        m_latestAppVersion.clear();
-        m_appUpdateUrl.clear();
-        m_appUpdateError = QStringLiteral("Update check failed: %1").arg(error);
-        emit appUpdateChanged();
-        maybeFinishCheck();
-    });
 }
 
 UpdateService::~UpdateService()
 {
+    for (QProcess **p : {&m_wmlCheck, &m_wmlApply}) {
+        if (*p) {
+            (*p)->disconnect(this);
+            if ((*p)->state() != QProcess::NotRunning) {
+                (*p)->kill();
+                (*p)->waitForFinished(1000);
+            }
+            (*p)->deleteLater();
+            *p = nullptr;
+        }
+    }
     for (QFutureWatcherBase **w : {&m_scanWatcher, &m_gitCheckWatcher, &m_applyWatcher}) {
         if (*w) {
             (*w)->disconnect(this);
@@ -712,7 +558,7 @@ QString UpdateService::applyAction() const
         return QStringLiteral("Update via omarchy update");
     if (m_installKind == QLatin1String("git"))
         return QStringLiteral("Pull & rebuild");
-    if (m_installKind == QLatin1String("standalone") && !m_assetUrl.isEmpty())
+    if (m_installKind == QLatin1String("standalone"))
         return QStringLiteral("Install update");
     return QStringLiteral("Open release page");
 }
@@ -726,8 +572,7 @@ QVariantMap UpdateService::appUpdateInfo() const
     m.insert(QStringLiteral("latest"), m_latestAppVersion);
     m.insert(QStringLiteral("available"), m_appUpdateAvailable);
     m.insert(QStringLiteral("url"), m_appUpdateUrl);
-    m.insert(QStringLiteral("asset"), m_assetName);
-    m.insert(QStringLiteral("assetUrl"), m_assetUrl);
+    m.insert(QStringLiteral("wmlBinary"), wmlBinary());
     m.insert(QStringLiteral("action"), applyAction());
     m.insert(QStringLiteral("error"), m_appUpdateError);
     return m;
@@ -809,8 +654,8 @@ void UpdateService::applyAppUpdate()
         applyGitUpdate();
         return;
     }
-    if (m_installKind == QLatin1String("standalone") && !m_assetUrl.isEmpty()) {
-        applyStandaloneUpdate();
+    if (m_installKind == QLatin1String("standalone")) {
+        startWmlApply();
         return;
     }
     // 没有能自动执行的路径：打开发布页。
@@ -869,36 +714,300 @@ void UpdateService::applyGitUpdate()
     watcher->setFuture(QtConcurrent::run([root]() { return applyGitWorker(root); }));
 }
 
-void UpdateService::applyStandaloneUpdate()
+QString UpdateService::wmlBinary() const
 {
+    const QString env = qEnvironmentVariable("OMART_WML_UPDATE").trimmed();
+    if (!env.isEmpty())
+        return env;
+    const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/wml-update");
+    if (QFileInfo(beside).isExecutable())
+        return beside;
+    return QStandardPaths::findExecutable(QStringLiteral("wml-update"));
+}
+
+QStringList UpdateService::wmlArgs(const QString &configPath, const QString &command) const
+{
+    QStringList args{QStringLiteral("--config"), configPath, QStringLiteral("--json")};
+    // 预览/测试用：在非 Linux 上假装目标平台（例如 linux:arm64），真机上不需要。
+    const QString target = qEnvironmentVariable("OMART_WML_TARGET").trimmed();
+    if (!target.isEmpty()) {
+        const QStringList t = target.split(QLatin1Char(':'));
+        if (t.size() == 2 && !t.at(0).isEmpty() && !t.at(1).isEmpty())
+            args << QStringLiteral("--os") << t.at(0) << QStringLiteral("--arch") << t.at(1);
+    }
+    args << QStringLiteral("--current-version") << QCoreApplication::applicationVersion() << command;
+    return args;
+}
+
+// 每次检查/更新前生成 updater.json（wmlUpdate 的配置）：安装方式、静态 manifest 源。
+QString UpdateService::writeUpdaterJson() const
+{
+    const QString manifestUrl = m_settings ? m_settings->appUpdateFeed().trimmed() : QString();
+    if (manifestUrl.isEmpty())
+        return {};
+    const QString dir = SettingsStore::configDir();
+    QDir().mkpath(dir);
+    const QString path = dir + QStringLiteral("/updater.json");
+
+    QJsonObject install;
+    if (m_installKind == QLatin1String("package")) {
+        // 包管理器拥有安装：check 可以，update 会被 wml-update 以 package_managed 拒绝，
+        // 由宿主改成启动 `omarchy update` 的终端。
+        install.insert(QStringLiteral("type"), QStringLiteral("file"));
+        install.insert(QStringLiteral("path"), QCoreApplication::applicationFilePath());
+        install.insert(QStringLiteral("update_policy"), QStringLiteral("managed"));
+        install.insert(QStringLiteral("manager"), QStringLiteral("omarchy"));
+    } else {
+        // 独立二进制：wml-update 负责下载/校验/状态，宿主自己解包替换。
+        install.insert(QStringLiteral("type"), QStringLiteral("external"));
+    }
+    QJsonObject source;
+    source.insert(QStringLiteral("type"), QStringLiteral("static"));
+    source.insert(QStringLiteral("manifest_url"), manifestUrl);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("schema_version"), 1);
+    root.insert(QStringLiteral("app_id"), QStringLiteral("yxxbc.omart"));
+    root.insert(QStringLiteral("channel"), QStringLiteral("stable"));
+    root.insert(QStringLiteral("current_version"), QCoreApplication::applicationVersion());
+    root.insert(QStringLiteral("source"), source);
+    root.insert(QStringLiteral("install"), install);
+
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return {};
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!f.commit())
+        return {};
+    return path;
+}
+
+void UpdateService::startWmlCheck()
+{
+    const QString bin = wmlBinary();
+    if (bin.isEmpty()) {
+        m_appPending = false;
+        m_appUpdateAvailable = false;
+        m_latestAppVersion.clear();
+        m_appUpdateUrl.clear();
+        m_appUpdateError = QStringLiteral("wml-update not found (build github.com/yxxbc/wmlUpdate, or set OMART_WML_UPDATE)");
+        emit appUpdateChanged();
+        maybeFinishCheck();
+        return;
+    }
+    const QString cfg = writeUpdaterJson();
+    if (cfg.isEmpty()) {
+        m_appPending = false;
+        m_appUpdateError = QStringLiteral("could not write updater.json");
+        emit appUpdateChanged();
+        maybeFinishCheck();
+        return;
+    }
+
+    m_appPending = true;
+    m_appUpdateAvailable = false;
+    m_latestAppVersion.clear();
+    m_appUpdateUrl.clear();
+    m_appUpdateError.clear();
+
+    auto *proc = new QProcess(this);
+    m_wmlCheck = proc;
+    proc->setProcessChannelMode(QProcess::SeparateChannels);
+    proc->setProcessEnvironment([]() {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+        return env;
+    }());
+
+    auto handleLine = [this](const QByteArray &raw) {
+        const QJsonObject ev = QJsonDocument::fromJson(raw).object();
+        const QString type = ev.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("result")) {
+            const QJsonObject data = ev.value(QStringLiteral("data")).toObject();
+            const QString status = data.value(QStringLiteral("status")).toString();
+            if (status == QLatin1String("update_available")) {
+                m_appUpdateAvailable = true;
+                m_latestAppVersion = data.value(QStringLiteral("latest_version")).toString();
+                m_appUpdateUrl = kFallbackReleasesUrl;
+            } else {
+                m_appUpdateAvailable = false;
+                m_latestAppVersion.clear();
+            }
+        } else if (type == QLatin1String("error")) {
+            const QJsonObject e = ev.value(QStringLiteral("error")).toObject();
+            m_appUpdateError = QStringLiteral("Update check failed: %1").arg(e.value(QStringLiteral("message")).toString());
+        }
+    };
+    auto pending = std::make_shared<QByteArray>();
+    auto drain = [pending, handleLine](const QByteArray &chunk) {
+        pending->append(chunk);
+        int nl = -1;
+        while ((nl = pending->indexOf('\n')) >= 0) {
+            handleLine(pending->left(nl));
+            pending->remove(0, nl + 1);
+        }
+    };
+    connect(proc, &QProcess::readyReadStandardOutput, this, [proc, drain]() { drain(proc->readAllStandardOutput()); });
+    connect(proc, &QProcess::finished, this, [this, proc, drain, pending](int code, QProcess::ExitStatus status) {
+        drain(proc->readAllStandardOutput());
+        if (!pending->trimmed().isEmpty())
+            drain(QByteArray("\n"));
+        if (m_wmlCheck == proc)
+            m_wmlCheck = nullptr;
+        proc->deleteLater();
+        if (m_appUpdateError.isEmpty() && m_latestAppVersion.isEmpty() && (!m_appUpdateAvailable)
+            && (status != QProcess::NormalExit || code != 0)) {
+            m_appUpdateError = QStringLiteral("Update check failed: wml-update exited with code %1").arg(code);
+        }
+        m_appPending = false;
+        emit appUpdateChanged();
+        maybeFinishCheck();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart && proc == m_wmlCheck) {
+            m_appUpdateError = QStringLiteral("Update check failed: could not start %1").arg(proc->program());
+        }
+    });
+    proc->start(bin, wmlArgs(cfg, QStringLiteral("check")));
+}
+
+void UpdateService::startWmlApply()
+{
+    if (m_applying)
+        return;
     m_applying = true;
     m_applyLog.clear();
     emit applyChanged();
     emit applyLogChanged();
-    auto *watcher = new QFutureWatcher<AppApplyResult>(this);
-    m_applyWatcher = watcher;
-    const QString assetUrl = m_assetUrl;
-    const QString shaUrl = m_assetShaUrl;
-    const QString assetName = m_assetName;
-    connect(watcher, &QFutureWatcher<AppApplyResult>::finished, this, [this, watcher]() {
-        const AppApplyResult r = watcher->result();
-        watcher->deleteLater();
-        if (m_applyWatcher == watcher)
-            m_applyWatcher = nullptr;
-        if (!r.log.isEmpty())
-            appendApplyLog(r.log);
-        if (r.ok) {
-            m_appUpdateAvailable = false;
-            m_latestAppVersion.clear();
-            emit appUpdateChanged();
+
+    const QString bin = wmlBinary();
+    if (bin.isEmpty()) {
+        finishApply(false, QStringLiteral("wml-update not found"));
+        return;
+    }
+    const QString cfg = writeUpdaterJson();
+    if (cfg.isEmpty()) {
+        finishApply(false, QStringLiteral("could not write updater.json"));
+        return;
+    }
+
+    auto *proc = new QProcess(this);
+    m_wmlApply = proc;
+    proc->setProcessChannelMode(QProcess::SeparateChannels);
+    proc->setProcessEnvironment([]() {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+        return env;
+    }());
+
+    auto *state = new QJsonObject();   // artifact_path / asset name / version / sha256 / wml error
+    auto handleLine = [this, state](const QByteArray &raw) {
+        const QJsonObject ev = QJsonDocument::fromJson(raw).object();
+        const QString type = ev.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("log") || type == QLatin1String("warning")) {
+            const QString msg = ev.value(QStringLiteral("message")).toString();
+            if (!msg.isEmpty())
+                appendApplyLog(msg);
+        } else if (type == QLatin1String("progress")) {
+            const QVariant percent = ev.value(QStringLiteral("percent")).toVariant();
+            if (percent.isValid() && ev.value(QStringLiteral("bytes")).toVariant().toLongLong() % (256 * 1024) < 1000)
+                appendApplyLog(QStringLiteral("download %1%").arg(percent.toInt()));
+        } else if (type == QLatin1String("result")) {
+            const QJsonObject data = ev.value(QStringLiteral("data")).toObject();
+            state->insert(QStringLiteral("status"), data.value(QStringLiteral("status")).toString());
+            state->insert(QStringLiteral("artifact_path"), data.value(QStringLiteral("artifact_path")).toString());
+            state->insert(QStringLiteral("latest_version"), data.value(QStringLiteral("latest_version")).toString());
+            const QJsonObject asset = data.value(QStringLiteral("asset")).toObject();
+            state->insert(QStringLiteral("asset_name"), asset.value(QStringLiteral("name")).toString());
+            state->insert(QStringLiteral("sha256"), asset.value(QStringLiteral("sha256")).toString());
+        } else if (type == QLatin1String("error")) {
+            const QJsonObject e = ev.value(QStringLiteral("error")).toObject();
+            state->insert(QStringLiteral("error_code"), e.value(QStringLiteral("code")).toString());
+            state->insert(QStringLiteral("error"), e.value(QStringLiteral("message")).toString());
         }
-        finishApply(r.ok, r.error);
-        if (r.ok && r.relaunch)
-            relaunch();
+    };
+    auto pending = std::make_shared<QByteArray>();
+    auto drain = [pending, handleLine](const QByteArray &chunk) {
+        pending->append(chunk);
+        int nl = -1;
+        while ((nl = pending->indexOf('\n')) >= 0) {
+            handleLine(pending->left(nl));
+            pending->remove(0, nl + 1);
+        }
+    };
+    connect(proc, &QProcess::readyReadStandardOutput, this, [proc, drain]() { drain(proc->readAllStandardOutput()); });
+    connect(proc, &QProcess::finished, this, [this, proc, state, drain, pending, cfg, bin](int code, QProcess::ExitStatus status) {
+        drain(proc->readAllStandardOutput());
+        if (!pending->trimmed().isEmpty())
+            drain(QByteArray("\n"));
+        if (m_wmlApply == proc)
+            m_wmlApply = nullptr;
+        proc->deleteLater();
+
+        const QString errCode = state->value(QStringLiteral("error_code")).toString();
+        const QString errMsg = state->value(QStringLiteral("error")).toString();
+        const QString artifactPath = state->value(QStringLiteral("artifact_path")).toString();
+        const QString version = state->value(QStringLiteral("latest_version")).toString();
+        const QString sha = state->value(QStringLiteral("sha256")).toString();
+        const QString assetName = state->value(QStringLiteral("asset_name")).toString();
+        delete state;
+
+        if (errCode == QLatin1String("package_managed")) {
+            // 包安装：wml-update 拒绝自更新 —— 按 Omarchy 的方式开终端跑 omarchy update。
+            finishApply(false, QStringLiteral("managed by the omarchy package; use `omarchy update`"));
+            return;
+        }
+        if (artifactPath.isEmpty()) {
+            const QString msg = !errMsg.isEmpty() ? errMsg
+                                : (status == QProcess::NormalExit && code == 0 ? QStringLiteral("wml-update returned no artifact")
+                                                                               : QStringLiteral("wml-update exited with code %1").arg(code));
+            finishApply(false, msg);
+            return;
+        }
+
+        // 解包替换 + 记录 wml 状态在 worker 线程里做。
+        auto *watcher = new QFutureWatcher<AppApplyResult>(this);
+        m_applyWatcher = watcher;
+        connect(watcher, &QFutureWatcher<AppApplyResult>::finished, this, [this, watcher]() {
+            const AppApplyResult r = watcher->result();
+            watcher->deleteLater();
+            if (m_applyWatcher == watcher)
+                m_applyWatcher = nullptr;
+            if (!r.log.isEmpty())
+                appendApplyLog(r.log);
+            if (r.ok) {
+                m_appUpdateAvailable = false;
+                m_latestAppVersion.clear();
+                emit appUpdateChanged();
+            }
+            finishApply(r.ok, r.error);
+            if (r.ok && r.relaunch)
+                relaunch();
+        });
+        watcher->setFuture(QtConcurrent::run([bin, cfg, artifactPath, assetName, version, sha]() {
+            AppApplyResult r = installFromArtifact(artifactPath, assetName);
+            if (r.ok && !version.isEmpty()) {
+                // 让 wml 记住外部安装完成（状态里的 installed_version 不再过时）。
+                QString markArgs;
+                QString out;
+                const QStringList args{QStringLiteral("--config"), cfg, QStringLiteral("mark"),
+                                       QStringLiteral("--version"), version,
+                                       QStringLiteral("--sha256"), sha};
+                if (runProc(bin, args, {}, 30000, &out))
+                    r.log += QStringLiteral("marked %1 in wml-update state\n").arg(version);
+                else
+                    r.log += QStringLiteral("warning: wml-update mark failed: %1\n").arg(out.trimmed());
+            }
+            return r;
+        }));
     });
-    watcher->setFuture(QtConcurrent::run([assetUrl, shaUrl, assetName]() {
-        return applyStandaloneWorker(assetUrl, shaUrl, assetName);
-    }));
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart && proc == m_wmlApply) {
+            m_wmlApply = nullptr;
+            finishApply(false, QStringLiteral("could not start %1").arg(proc->program()));
+        }
+    });
+    proc->start(bin, wmlArgs(cfg, QStringLiteral("update")));
 }
 
 bool UpdateService::versionIsNewer(const QString &candidate, const QString &current)
@@ -954,15 +1063,12 @@ void UpdateService::startPluginScan()
 void UpdateService::startAppCheck()
 {
     if (m_installKind == QLatin1String("git")) {
-        // git 检出安装：自身更新看 origin 上有没有新提交，不走 release feed。
+        // git 检出安装：自身更新看 origin 上有没有新提交，不走发布清单。
         startGitAppCheck();
         return;
     }
-    const QString feed = m_settings ? m_settings->appUpdateFeed().trimmed() : QString();
-    m_assetName.clear();
-    m_assetUrl.clear();
-    m_assetShaUrl.clear();
-    if (feed.isEmpty()) {
+    const QString manifestUrl = m_settings ? m_settings->appUpdateFeed().trimmed() : QString();
+    if (manifestUrl.isEmpty()) {
         // 空 = 跳过 app 更新检查。
         m_appPending = false;
         m_appUpdateAvailable = false;
@@ -973,75 +1079,17 @@ void UpdateService::startAppCheck()
         maybeFinishCheck();
         return;
     }
-    if (!feed.startsWith(QStringLiteral("http://")) && !feed.startsWith(QStringLiteral("https://"))) {
+    if (!manifestUrl.startsWith(QStringLiteral("http://")) && !manifestUrl.startsWith(QStringLiteral("https://"))) {
         m_appPending = false;
         m_appUpdateAvailable = false;
         m_latestAppVersion.clear();
         m_appUpdateUrl.clear();
-        m_appUpdateError = QStringLiteral("Update feed URL must start with http:// or https://");
+        m_appUpdateError = QStringLiteral("Update manifest URL must start with http:// or https://");
         emit appUpdateChanged();
         maybeFinishCheck();
         return;
     }
-    m_appPending = true;
-    m_http->getJson(feed, QString::fromLatin1(kAppUpdateTag));
-}
-
-void UpdateService::parseAppFeed(const QByteArray &body)
-{
-    QString raw;
-    QString url;
-    const QJsonDocument doc = QJsonDocument::fromJson(body);
-    if (doc.isObject()) {
-        // GitHub releases API：{ "tag_name": "v0.3.0", "html_url": "…/releases/tag/v0.3.0" }
-        const QJsonObject o = doc.object();
-        raw = o.value(QStringLiteral("tag_name")).toString();
-        if (raw.trimmed().isEmpty())
-            raw = o.value(QStringLiteral("version")).toString();
-        if (raw.trimmed().isEmpty())
-            raw = o.value(QStringLiteral("name")).toString();
-        url = o.value(QStringLiteral("html_url")).toString();
-    }
-    if (raw.trimmed().isEmpty()) {
-        // 纯文本版本文件（feed 以 .txt 结尾）：第一条非空、非注释的行，例如 "v0.3.0"。
-        const QString text = QString::fromUtf8(body);
-        const QStringList lines = text.split(QLatin1Char('\n'));
-        for (const QString &line : lines) {
-            const QString t = line.trimmed();
-            if (t.isEmpty() || t.startsWith(QLatin1Char('#')))
-                continue;
-            if (t.startsWith(QLatin1Char('{')))
-                break;   // 是 JSON 但不是我们认识的字段：下面的空版本会报格式错
-            raw = t;
-            break;
-        }
-    }
-    const QString latest = normalizeVersionString(raw);
-    if (latest.isEmpty()) {
-        m_appUpdateAvailable = false;
-        m_latestAppVersion.clear();
-        m_appUpdateUrl.clear();
-        m_appUpdateError = QStringLiteral("Update feed did not contain a recognisable version");
-        emit appUpdateChanged();
-        return;
-    }
-    m_appUpdateError.clear();
-    m_latestAppVersion = latest;
-    m_appUpdateAvailable = versionIsNewer(latest, QCoreApplication::applicationVersion());
-    m_appUpdateUrl = (url.startsWith(QStringLiteral("http://")) || url.startsWith(QStringLiteral("https://")))
-        ? url
-        : kFallbackReleasesUrl;
-    // 独立二进制安装：从 assets 里挑当前平台的归档和它旁边的 .sha256。
-    m_assetName.clear();
-    m_assetUrl.clear();
-    m_assetShaUrl.clear();
-    if (doc.isObject()) {
-        const PickedAsset a = pickAsset(doc.object().value(QStringLiteral("assets")).toArray());
-        m_assetName = a.name;
-        m_assetUrl = a.url;
-        m_assetShaUrl = a.shaUrl;
-    }
-    emit appUpdateChanged();
+    startWmlCheck();
 }
 
 void UpdateService::maybeFinishCheck()

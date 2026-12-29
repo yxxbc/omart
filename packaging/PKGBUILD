@@ -1,34 +1,39 @@
 # Maintainer: yxxbc
 pkgname=omart-git
 _pkgname=omart
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Native Qt/QML plugin store for Omarchy: community catalog + signed plugin registry"
 arch=('any')
 url="https://github.com/yxxbc/omart"
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-imageformats' 'libsodium')
-makedepends=('git' 'qt6-base' 'qt6-declarative' 'gcc')
+makedepends=('git' 'qt6-base' 'qt6-declarative' 'gcc' 'go')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
-source=("git+https://github.com/yxxbc/omart.git")
+source=("git+https://github.com/yxxbc/omart.git"
+        "git+https://github.com/yxxbc/wmlUpdate.git")
 sha256sums=('SKIP')
 
 pkgver() {
   cd "$_pkgname"
-  printf "0.3.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  printf "0.4.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {
   cd "$_pkgname"
   qmake6 omart.pro
   make
+  # self-update sidecar (wmlUpdate): the same Go engine other apps can reuse
+  cd "$srcdir/wmlUpdate"
+  go build -trimpath -o wml-update ./cmd/wml-update
 }
 
 package() {
   cd "$_pkgname"
   # app + SQLite catalog index helper (omart-catalog) via qmake INSTALLS
   make INSTALL_ROOT="$pkgdir" install
+  install -Dm755 "$srcdir/wmlUpdate/wml-update" "$pkgdir/usr/bin/wml-update"
   install -Dm644 packaging/omart.desktop "$pkgdir/usr/share/applications/omart.desktop"
   install -Dm644 packaging/omart.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omart.svg"
 }

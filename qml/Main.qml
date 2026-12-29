@@ -53,7 +53,8 @@ ApplicationWindow {
         { keys: "Home  End", action: qsTr("First / last card") },
         { keys: "PageUp  PageDown", action: qsTr("Move one page") },
         { keys: "Enter  Space", action: qsTr("Open the selected plugin's card") },
-        { keys: "Space  Enter", action: qsTr("Detail card focused: install") },
+        { keys: "Space", action: qsTr("Card focused: close the card") },
+        { keys: "Enter", action: qsTr("Card focused: install / update") },
         { keys: "Tab", action: qsTr("In the detail card: move focus to the preview image and back") },
         { keys: "+ − 0 1", action: qsTr("Preview image focused: zoom in / out / fit / 100%") },
         { keys: "Esc", action: qsTr("Clear search / close the card / back to the grid") },
@@ -871,27 +872,34 @@ ApplicationWindow {
                             Layout.preferredHeight: root.source === "catalog" ? 44 : 0
                             visible: root.source === "catalog"
                             color: theme.colors.bg
+                            clip: true
 
                             Row {
-                                anchors.fill: parent
+                                id: kindRow
+                                anchors.left: parent.left
                                 anchors.leftMargin: 16
+                                anchors.right: parent.right
                                 anchors.rightMargin: 16
-                                spacing: 6
                                 anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+
+                                // 清除当前类型：宽度按文字本身算（以前按 anchors.fill 的
+                                // 矩形 implicitWidth 算成 26px，文字就压到旁边的胶囊上了）。
                                 Item {
+                                    objectName: "clearKind"
                                     height: 30
                                     visible: root.kind.length > 0
-                                    width: kindChipItem.implicitWidth + 26
+                                    width: visible ? clearKindText.implicitWidth + 26 : 0
                                     Rectangle {
-                                        id: kindChipItem
                                         anchors.fill: parent
                                         radius: Math.min(4, theme.radius)
                                         color: clearKindMouse.containsMouse ? theme.colors.card : theme.colors.accentSoft
                                         border.width: 1
                                         border.color: theme.colors.accent
                                         Text {
+                                            id: clearKindText
                                             anchors.centerIn: parent
-                                            text: qsTr("Clear kind ✕ ")
+                                            text: qsTr("Clear kind ✕")
                                             color: theme.colors.fg
                                             font.pixelSize: root.fsSmall
                                         }
@@ -1505,6 +1513,10 @@ ApplicationWindow {
             catalog.search = query;
             registry.search = query;
         }
+        if ((appOptions.kind || "").length > 0)
+            root.kind = appOptions.kind;
+        if ((appOptions.category || "").length > 0)
+            root.category = appOptions.category;
         // The catalog is the default source: load it unless something is cached.
         if (source === "catalog" && catalog.total === 0)
             catalog.reload();

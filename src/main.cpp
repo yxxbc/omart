@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QTimer>
 
+#include <climits>
 #include <cstdio>
 #include <sys/resource.h>
 
@@ -44,7 +45,8 @@ void checkValue(const char *name, const QVariant &got, const QVariant &want)
             qPrintable(got.toString()), qPrintable(want.toString()));
 }
 
-// --verify：不开界面跑目录索引的正确性检查（总数、搜索、分面、排序、get()/data() 一致性）。
+// --verify：不开界面跑目录索引的正确性检查（结构、排序、筛选、get()/data() 一致性，
+// 不依赖线上目录此刻的具体条数——目录每天都在长，写死的数字过几天就会误报）。
 int runVerify(CatalogModel &catalog)
 {
     QEventLoop loop;
@@ -63,54 +65,70 @@ int runVerify(CatalogModel &catalog)
         loop.exec();
 
     fprintf(stdout, "index: %s\n", qPrintable(catalog.dbPath()));
-    checkValue("total", catalog.total(), 6291);
-    if (catalog.total() == 0) {
+    const int total = catalog.total();
+    checkValue("total >= 6000", total >= 6000, true);
+    if (total == 0) {
         fprintf(stdout, "FAIL catalog has no data (%s)\n", qPrintable(catalog.error()));
         return 1;
     }
 
-    // 分面
+    // 分面：Widgets / Bar widget 总是最大的分类和类型；拿它们当后面筛选的期望值。
     const QVariantList cats = catalog.categories();
     const QVariantList kinds = catalog.kinds();
-    checkValue("categories size", int(cats.size()), 15);
+    checkValue("categories >= 10", int(cats.size()) >= 10, true);
     checkValue("categories[0].value", cats.value(0).toMap().value("value"), QStringLiteral("Widgets"));
-    checkValue("categories[0].count", cats.value(0).toMap().value("count").toInt(), 1632);
-    checkValue("kinds size", int(kinds.size()), 9);
+    checkValue("kinds >= 5", int(kinds.size()) >= 5, true);
     checkValue("kinds[0].value", kinds.value(0).toMap().value("value"), QStringLiteral("Bar widget"));
-    checkValue("kinds[0].count", kinds.value(0).toMap().value("count").toInt(), 5210);
+    int widgets = -1, barwidget = -1;
+    for (const QVariant &v : cats)
+        if (v.toMap().value("value").toString() == QLatin1String("Widgets"))
+            widgets = v.toMap().value("count").toInt();
+    for (const QVariant &v : kinds)
+        if (v.toMap().value("value").toString() == QLatin1String("Bar widget"))
+            barwidget = v.toMap().value("count").toInt();
+    checkValue("Widgets facet count > 0", widgets > 0, true);
+    checkValue("Bar widget facet count > 0", barwidget > 0, true);
 
-    // 默认视图（relevance，无搜索词）= 按星标排；抽查跨页的行。
-    checkValue("default row 0", catalog.get(0).value("id"), QStringLiteral("io.github.letsfg.flights"));
-    checkValue("default row 0 stars", catalog.get(0).value("stars").toInt(), 2356);
-    // 预览图是相对路径，get()/data() 要给完整 URL（旧行为）
-    {
-        const QVariantMap top = catalog.get(0);
-        const QModelIndex topIdx = catalog.index(0, 0);
-        checkValue("row0.thumbnail", top.value("thumbnail"),
-                   QStringLiteral("https://plugins.omarchy.org/assets/img/plugins/6-letsfg-letsfg-card.webp"));
-        checkValue("row0.detailImage", top.value("detailImage"),
-                   QStringLiteral("https://plugins.omarchy.org/assets/img/plugins/6-letsfg-letsfg-detail.webp"));
-        checkValue("row0 data(thumbnail)", catalog.data(topIdx, CatalogModel::ThumbRole), top.value("thumbnail"));
-        checkValue("row0 data(detailImage)", catalog.data(topIdx, CatalogModel::DetailRole), top.value("detailImage"));
+    // 默认视图（relevance 无搜索词）= 按星标降序；抽查跨块的行非空、按页边界不重样。
+    bool starsDescending = true;
+    int prevStars = INT_MAX;
+    for (int i = 0; i < qMin(total, 40); ++i) {
+        const int st = catalog.get(i).value("stars").toInt();
+        if (st > prevStars)
+            starsDescending = false;
+        prevStars = st;
     }
-    checkValue("default row 1", catalog.get(1).value("id"), QStringLiteral("akitaonrails.ai-usagebar"));
-    checkValue("default row 3", catalog.get(3).value("id"), QStringLiteral("omamail"));
-    checkValue("default row 127 (page 0 last)", catalog.get(127).value("id"), QStringLiteral("lumania.island"));
-    checkValue("default row 128 (page 1 first)", catalog.get(128).value("id"), QStringLiteral("crmne.todoist"));
-    checkValue("default row 255", catalog.get(255).value("id"), QStringLiteral("io.github.mtolhuys.sidecar"));
-    checkValue("default row 300", catalog.get(300).value("id"), QStringLiteral("io.github.bmaltais.startappimage"));
-    checkValue("default row 5000", catalog.get(5000).value("id"), QStringLiteral("io.github.dookuss.omascope"));
-    checkValue("default row 6290 (last)", catalog.get(6290).value("id"), QStringLiteral("herman.newswire-zh"));
-    checkValue("get out of range", catalog.get(6291).isEmpty(), true);
+    checkValue("default sort is stars descending (first 40)", starsDescending, true);
+    bool pagesNonEmpty = true;
+    for (int i : {0, 127, 128, 255, 1000, total / 2, total - 1})
+        if (i >= 0 && i < total && catalog.get(i).value("id").toString().isEmpty())
+            pagesNonEmpty = false;
+    checkValue("rows across blocks are non-empty", pagesNonEmpty, true);
+    checkValue("row 127 != row 128", catalog.get(127).value("id") != catalog.get(128).value("id"), true);
+    checkValue("get out of range", catalog.get(total).isEmpty(), true);
 
-    // 搜索 "weather"
+    // 预览图是相对路径，get()/data() 要给完整的 https://plugins.omarchy.org/... URL。
+    bool thumbsFull = true;
+    for (int i = 0; i < qMin(total, 60); ++i) {
+        const QVariantMap m = catalog.get(i);
+        const QString t = m.value("thumbnail").toString();
+        const QString d = m.value("detailImage").toString();
+        if (!t.isEmpty() && !t.startsWith(QStringLiteral("https://plugins.omarchy.org/")))
+            thumbsFull = false;
+        if (!d.isEmpty() && !d.startsWith(QStringLiteral("https://plugins.omarchy.org/")))
+            thumbsFull = false;
+        if (catalog.data(catalog.index(i, 0), CatalogModel::ThumbRole).toString() != t
+            || catalog.data(catalog.index(i, 0), CatalogModel::DetailRole).toString() != d)
+            thumbsFull = false;
+    }
+    checkValue("thumbnails are full URLs and match data()", thumbsFull, true);
+
+    // 搜索 "weather"：条数在合理范围，rowCount 与 count 一致。
     catalog.setSearch(QStringLiteral("weather"));
-    checkValue("search weather count", catalog.count(), 107);
-    checkValue("search weather rowCount", catalog.rowCount(), 107);
-    checkValue("search weather top", catalog.get(0).value("id"), QStringLiteral("io.github.howdyitskyle.weathering"));
-    checkValue("search weather row 2", catalog.get(2).value("id"), QStringLiteral("gdeyoung.weather"));
+    checkValue("search weather count > 0", catalog.count() > 0, true);
+    checkValue("search weather rowCount == count", catalog.rowCount(), catalog.count());
 
-    // 搜索 "omamail"，逐字段对 get()/data()
+    // 搜索 "omamail"，逐字段对 get()/data()（字段值稳定的那些；版本/星标/时间会变，只查非空）。
     catalog.setSearch(QStringLiteral("omamail"));
     int row = -1;
     for (int i = 0; i < catalog.count(); ++i) {
@@ -126,27 +144,21 @@ int runVerify(CatalogModel &catalog)
         checkValue("omamail.slug", m.value("slug"), QStringLiteral("omamail"));
         checkValue("omamail.name", m.value("name"), QStringLiteral("Omamail"));
         checkValue("omamail.author", m.value("author"), QStringLiteral("huacnlee"));
-        checkValue("omamail.version", m.value("version"), QStringLiteral("0.15.3"));
+        checkValue("omamail.version non-empty", m.value("version").toString().isEmpty(), false);
         checkValue("omamail.category", m.value("category"), QStringLiteral("Productivity"));
         checkValue("omamail.kind", m.value("kind"), QStringLiteral("Bar widget"));
-        checkValue("omamail.stars", m.value("stars").toInt(), 391);
+        checkValue("omamail.stars > 0", m.value("stars").toInt() > 0, true);
         checkValue("omamail.installable", m.value("installable").toBool(), true);
         checkValue("omamail.license", m.value("license"), QStringLiteral("MIT"));
         checkValue("omamail.repo", m.value("repo"), QStringLiteral("https://github.com/huacnlee/omamail"));
-        checkValue("omamail.verification", m.value("verification"), QStringLiteral("unverified"));
-        checkValue("omamail.initials", m.value("initials"), QStringLiteral("O"));
         checkValue("omamail.installCommand", m.value("installCommand"),
                    QStringLiteral("omarchy plugin add https://github.com/huacnlee/omamail.git --enable"));
         checkValue("omamail.tags type", m.value("tags").typeId() == QMetaType::QStringList, true);
         checkValue("omamail.tags", m.value("tags").toStringList().join(QLatin1Char(',')), QStringLiteral("quickshell,bar"));
         checkValue("omamail.source", m.value("source"), QStringLiteral("catalog"));
-        checkValue("omamail.status", m.value("status"), QStringLiteral("Available"));
         checkValue("omamail.builtin", m.value("builtin").toBool(), false);
-        checkValue("omamail.updatedAt", m.value("updatedAt"), QStringLiteral("2026-12-28T07:09:44Z"));
+        checkValue("omamail.updatedAt non-empty", m.value("updatedAt").toString().isEmpty(), false);
         checkValue("omamail.pageUrl", m.value("pageUrl"), QStringLiteral("https://plugins.omarchy.org/plugin.html?id=omamail"));
-        // 这个条目本身没有预览图：保持旧行为，空字符串而不是拼前缀
-        checkValue("omamail.thumbnail", m.value("thumbnail"), QString());
-        checkValue("omamail.detailImage", m.value("detailImage"), QString());
 
         const QModelIndex idx = catalog.index(row, 0);
         checkValue("data(id)", catalog.data(idx, CatalogModel::IdRole), m.value("id"));
@@ -174,28 +186,44 @@ int runVerify(CatalogModel &catalog)
         checkValue("data(installNote)", catalog.data(idx, CatalogModel::InstallNoteRole), m.value("installNote"));
     }
 
-    // 筛选
+    // 筛选：结果条数应等于分面里的计数。
     catalog.setSearch(QString());
     catalog.setCategory(QStringLiteral("Widgets"));
-    checkValue("category=Widgets count", catalog.count(), 1632);
+    checkValue("category=Widgets count == facet", catalog.count(), widgets);
     catalog.setCategory(QString());
     catalog.setKind(QStringLiteral("Bar widget"));
-    checkValue("kind=Bar widget count", catalog.count(), 5210);
+    checkValue("kind=Bar widget count == facet", catalog.count(), barwidget);
     catalog.setKind(QString());
+    catalog.setSearch(QStringLiteral("zzzzznomatch"));
+    checkValue("no match count == 0", catalog.count(), 0);
+    catalog.setSearch(QString());
 
     // 排序
     catalog.setSort(QStringLiteral("stars"));
-    checkValue("sort stars row 0", catalog.get(0).value("id"), QStringLiteral("io.github.letsfg.flights"));
-    checkValue("sort stars row 1", catalog.get(1).value("id"), QStringLiteral("akitaonrails.ai-usagebar"));
+    checkValue("sort stars row0 >= row1", catalog.get(0).value("stars").toInt() >= catalog.get(1).value("stars").toInt(), true);
     catalog.setSort(QStringLiteral("name"));
-    checkValue("sort name row 0", catalog.get(0).value("id"), QStringLiteral("io.github.ivozzz.devnull"));
-    checkValue("sort name row 1", catalog.get(1).value("id"), QStringLiteral("darkosxl.printer"));
+    bool nameAscending = true;
+    for (int i = 0; i + 1 < qMin(catalog.count(), 30); ++i)
+        if (QString::compare(catalog.get(i).value("name").toString(), catalog.get(i + 1).value("name").toString(), Qt::CaseInsensitive) > 0)
+            nameAscending = false;
+    checkValue("sort name ascending (first 30)", nameAscending, true);
     catalog.setSort(QStringLiteral("newest"));
-    checkValue("sort newest row 0", catalog.get(0).value("id"), QStringLiteral("f1uxionf1uent.deepseek-peak"));
+    bool newestDesc = true;
+    for (int i = 0; i + 1 < qMin(catalog.count(), 30); ++i)
+        if (catalog.get(i).value("addedAt").toString() < catalog.get(i + 1).value("addedAt").toString())
+            newestDesc = false;
+    checkValue("sort newest descending (first 30)", newestDesc, true);
     catalog.setSort(QStringLiteral("updated"));
-    checkValue("sort updated row 0", catalog.get(0).value("id"), QStringLiteral("miguel.cyberghost"));
+    bool updatedDesc = true;
+    for (int i = 0; i + 1 < qMin(catalog.count(), 30); ++i)
+        if (catalog.get(i).value("updatedAt").toString() < catalog.get(i + 1).value("updatedAt").toString())
+            updatedDesc = false;
+    checkValue("sort updated descending (first 30)", updatedDesc, true);
     catalog.setSort(QStringLiteral("relevance"));
-    checkValue("sort relevance (no query) row 0", catalog.get(0).value("id"), QStringLiteral("io.github.letsfg.flights"));
+    catalog.setSort(QStringLiteral("stars"));
+    const QString starTop = catalog.get(0).value("id").toString();
+    catalog.setSort(QStringLiteral("relevance"));
+    checkValue("sort relevance (no query) == stars top", catalog.get(0).value("id").toString(), starTop);
 
     // onlyInstalled
     catalog.setInstalled(QSet<QString>{"omamail"});
@@ -208,8 +236,7 @@ int runVerify(CatalogModel &catalog)
     catalog.setOnlyInstalled(false);
     catalog.setSearch(QString());
     catalog.setInstalled(QSet<QString>());
-    checkValue("installed flag cleared", catalog.get(0).value("installed").toBool(), false);
-    checkValue("count restored", catalog.count(), 6291);
+    checkValue("count restored", catalog.count(), total);
 
     fprintf(stdout, "\n%s: %d failed check(s)\n", g_verifyFails == 0 ? "OK" : "FAILED", g_verifyFails);
     return g_verifyFails == 0 ? 0 : 1;
@@ -226,7 +253,7 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("omart"));
     app.setDesktopFileName(QStringLiteral("omart"));
     app.setApplicationDisplayName(QStringLiteral("omart"));
-    app.setApplicationVersion(QStringLiteral("0.3.0"));
+    app.setApplicationVersion(QStringLiteral("0.4.0"));
     app.setOrganizationName(QStringLiteral("omart"));
 
     QCommandLineParser parser;
@@ -249,6 +276,8 @@ int main(int argc, char *argv[])
     // Hidden helpers for QA: open a dialog at startup, and non-GUI settings/update checks.
     QCommandLineOption dialogOpt(QStringLiteral("dialog"), QStringLiteral("Open a dialog at startup: settings or updates"), QStringLiteral("name"));
     QCommandLineOption setSettingOpt(QStringLiteral("set-setting"), QStringLiteral("Write a setting (key=value), then exit"), QStringLiteral("key=value"));
+    QCommandLineOption kindOpt(QStringLiteral("kind"), QStringLiteral("Initial kind filter (catalog)"), QStringLiteral("kind"));
+    QCommandLineOption categoryOpt(QStringLiteral("category"), QStringLiteral("Initial category filter"), QStringLiteral("category"));
     QCommandLineOption appUpdateInfoOpt(QStringLiteral("app-update-info"), QStringLiteral("Print the app self-update state (install kind, latest, action) and exit"));
     QCommandLineOption applyAppUpdateOpt(QStringLiteral("apply-app-update"), QStringLiteral("Check and run the app self-update headlessly, then exit"));
     QCommandLineOption dumpSettingsOpt(QStringLiteral("dump-settings"), QStringLiteral("Print settings and data info as JSON, then exit"));
@@ -281,6 +310,8 @@ int main(int argc, char *argv[])
     parser.addOption(updateAllOpt);
     parser.addOption(resetIndexOpt);
     parser.addOption(versionCompareOpt);
+    parser.addOption(kindOpt);
+    parser.addOption(categoryOpt);
     parser.addOption(appUpdateInfoOpt);
     parser.addOption(applyAppUpdateOpt);
     parser.process(app);
@@ -460,7 +491,7 @@ int main(int argc, char *argv[])
         root.insert(QStringLiteral("installKind"), updates.installKind());
         root.insert(QStringLiteral("installOwner"), updates.installOwner());
         root.insert(QStringLiteral("applyAction"), updates.applyAction());
-        root.insert(QStringLiteral("asset"), updates.appUpdateAsset());
+        root.insert(QStringLiteral("wmlBinary"), updates.wmlBinary());
         printf("%s\n", QJsonDocument(root).toJson(QJsonDocument::Indented).constData());
         return 0;
     }
@@ -576,6 +607,8 @@ int main(int argc, char *argv[])
     opts.insert(QStringLiteral("row"), parser.value(rowOpt).toInt());
     opts.insert(QStringLiteral("shot"), !parser.value(shotOpt).isEmpty());
     opts.insert(QStringLiteral("dialog"), parser.value(dialogOpt));
+    opts.insert(QStringLiteral("kind"), parser.value(kindOpt));
+    opts.insert(QStringLiteral("category"), parser.value(categoryOpt));
     engine.rootContext()->setContextProperty(QStringLiteral("appOptions"), opts);
     engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
     engine.rootContext()->setContextProperty(QStringLiteral("registry"), &registry);

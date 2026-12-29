@@ -6,6 +6,7 @@
 #include <QVariantList>
 
 class Http;
+class QProcess;
 class InstalledService;
 class Installer;
 class SettingsStore;
@@ -46,7 +47,6 @@ class UpdateService : public QObject {
     Q_PROPERTY(bool applying READ applying NOTIFY applyChanged)
     Q_PROPERTY(QString applyLog READ applyLog NOTIFY applyLogChanged)
     Q_PROPERTY(QString applyAction READ applyAction NOTIFY appUpdateChanged)
-    Q_PROPERTY(QString appUpdateAsset READ appUpdateAsset NOTIFY appUpdateChanged)
 
 public:
     // 插件扫描 worker 的返回值（public 只是为了让 cpp 里的自由函数能用到）。
@@ -99,7 +99,7 @@ public:
     bool applying() const { return m_applying; }
     QString applyLog() const { return m_applyLog; }
     QString applyAction() const;
-    QString appUpdateAsset() const { return m_assetName; }
+    QString wmlBinary() const;
 
     // 自身更新：按安装方式分派（包 → omarchy update 终端；git 检出 → pull+重建+重启；
     // 独立二进制 → 下载 release 资产、校验 sha256、替换后重启）。
@@ -126,10 +126,12 @@ private:
     void startPluginScan();
     void startAppCheck();
     void startGitAppCheck();
-    void parseAppFeed(const QByteArray &body);
+    void startWmlCheck();
+    void startWmlApply();
+    QString writeUpdaterJson() const;
+    QStringList wmlArgs(const QString &configPath, const QString &command) const;
     void detectInstall();
     void applyGitUpdate();
-    void applyStandaloneUpdate();
     void applyPackageUpdate();
     void finishApply(bool ok, const QString &message);
     void appendApplyLog(const QString &line);
@@ -172,8 +174,7 @@ private:
     QString m_installOwner;                              // 包名或检出目录
     bool m_applying = false;
     QString m_applyLog;
-    // standalone：发布 feed 里为当前平台挑中的资产及其 .sha256
-    QString m_assetName;
-    QString m_assetUrl;
-    QString m_assetShaUrl;
+    // wml-update 子进程（check 一个，apply 一个）
+    QProcess *m_wmlCheck = nullptr;
+    QProcess *m_wmlApply = nullptr;
 };

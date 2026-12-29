@@ -122,7 +122,17 @@ Settings (`Ctrl+,`) and Updates (`Ctrl+U`) are floating overlays in the same sty
 
 **Settings** covers: custom registry base URL (empty = auto-detect), forced theme (auto / dark / light), corner radius override (or follow Hyprland), text size override (or follow the shell), auto update check and app update feed, catalog index info (count, build time, ETag, DB size), HTTP cache size and reset, pinned signing keys reset, and the paths involved. Everything is stored in a JSON file under the app config directory — never in `~/.config/omarchy`.
 
-**Updates** checks every git-managed plugin in `~/.config/omarchy/plugins` with `git fetch` and compares `HEAD` with `FETCH_HEAD` (the same test `omarchy plugin update` makes before a fast-forward), lists what's behind, and updates one or all through the CLI. Non-git plugins are shown as *Not tracked*. The app itself compares its version with the latest release from a configurable feed.
+**Updates** checks every git-managed plugin in `~/.config/omarchy/plugins` with `git fetch` and compares `HEAD` with `FETCH_HEAD` (the same test `omarchy plugin update` makes before a fast-forward), lists what's behind, and updates one or all through the CLI. Non-git plugins are shown as *Not tracked*.
+
+**omart updates itself through [wmlUpdate](https://github.com/yxxbc/wmlUpdate).** The engine (download, SHA-256 verification, resume, state, rollback) stays in the `wml-update` sidecar, which omart drives over the NDJSON protocol (`wml-update --config updater.json --json check|update`) — the same config/manifest format any other app can reuse. No GitHub API is involved: the source is a static manifest (`updates/manifest.json` in this repo, fetched from `raw.githubusercontent.com`). How the update is applied depends on how omart was installed:
+
+| Install | How it's detected | Check | Apply |
+| --- | --- | --- | --- |
+| **Package** (pacman) | `pacman -Qqo <exe>` | `wml-update check` (`install.update_policy: managed`, manager `omarchy`) | Launches `omarchy-launch-floating-terminal-with-presentation omarchy-update` — Omarchy owns the upgrade |
+| **Git checkout** | `.git` beside the binary | `git fetch origin`, `HEAD` ≠ `FETCH_HEAD` | `git merge --ff-only`, `qmake` + `make`, relaunch |
+| **Standalone binary** | neither | `wml-update check` (`install.type: external`) | `wml-update update` downloads + verifies the artifact → omart unpacks, smoke-tests `--version`, atomically replaces `omart` and `omart-catalog`, records `wml-update mark`, relaunches |
+
+Cutting a release is a `wml-update publish` run against the built binaries; see [`updates/README.md`](updates/README.md). Set `OMART_WML_UPDATE=/path/to/wml-update` if the sidecar is not in `PATH` or next to the app.
 
 ## Desktop and appearance
 
@@ -197,6 +207,7 @@ src/theme.*                theme palette, light/dark, Hyprland radius, shell tex
 qml/                       Main.qml, Card.qml, DetailPane.qml, ImageViewer.qml,
                            SettingsDialog.qml, UpdatesDialog.qml, SlimScrollBar.qml, Spinner.qml
 tools/omart-catalog.fj     Fujine source for the index helper; .c is the generated C99
+updates/manifest.json      static wmlUpdate release manifest (the self-update source; not the GitHub API)
 docs/logo/                 eight icon concepts (logo-1 grid-four is the chosen one) + contact sheets
 docs/images/               README artwork (generate.py bakes the hero lockup and the badge)
 ```
@@ -212,6 +223,7 @@ omart --verify                           # headless correctness self-test
 omart --bench                            # performance numbers
 omart --check-registry omarchy-demo/hello-bar     # verify the registry trust chain
 omart --install-registry omarchy-demo/hello-bar   # headless signed install
+omart --app-update-info / --apply-app-update      # headless self-update check / apply (wml-update)
 ```
 
 Environment:
@@ -224,6 +236,7 @@ Environment:
 | `OMART_THEME_DIR` | point at another theme directory (preview) |
 | `OMART_RADIUS` | force a corner radius (preview) |
 | `OMART_FORCE_CLI` | pretend `omarchy` exists (macOS previews) |
+| `OMART_WML_UPDATE` | path to the `wml-update` sidecar (default: next to the app, then `PATH`) |
 
 ## Known trade-offs
 
