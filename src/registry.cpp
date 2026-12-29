@@ -149,7 +149,7 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
         const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
         if (doc.isNull()) {
             m_loading = false;
-            m_error = QStringLiteral("注册表响应无法解析: %1").arg(pe.errorString());
+            m_error = QStringLiteral("registry response could not be parsed: %1").arg(pe.errorString());
             emit loadingChanged();
             emit errorChanged();
             // 加载期间排队的重新加载不能丢，否则会卡在旧状态
@@ -191,12 +191,12 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
             }
             const QJsonObject statsObj = root.value(QStringLiteral("stats")).toObject();
             m_stats.clear();
-            const QVariantMap pluginStat{{QStringLiteral("label"), QStringLiteral("插件")},
+            const QVariantMap pluginStat{{QStringLiteral("label"), QStringLiteral("Plugins")},
                                          {QStringLiteral("value"), statsObj.value(QStringLiteral("plugins")).toInt()}};
             m_stats.append(pluginStat);
-            m_stats.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("发布者")},
+            m_stats.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("Publishers")},
                                        {QStringLiteral("value"), statsObj.value(QStringLiteral("publishers")).toInt()}});
-            m_stats.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("下载")},
+            m_stats.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("Downloads")},
                                        {QStringLiteral("value"), statsObj.value(QStringLiteral("downloads")).toInt()}});
             emit taxonomyChanged();
         }
@@ -218,13 +218,13 @@ void RegistryModel::onGot(const QString &tag, const QByteArray &body)
         QJsonParseError pe{};
         const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
         if (!doc.isObject()) {
-            emit detailFailed(slug, QStringLiteral("详情解析失败"));
+            emit detailFailed(slug, QStringLiteral("could not parse the plugin details"));
             return;
         }
         const QJsonObject root = doc.object();
         const QJsonObject plugin = root.value(QStringLiteral("plugin")).toObject();
         if (plugin.isEmpty()) {
-            emit detailFailed(slug, QStringLiteral("注册表没有此插件"));
+            emit detailFailed(slug, QStringLiteral("the registry has no such plugin"));
             return;
         }
         QVariantMap m = pluginMap(plugin);
@@ -258,7 +258,7 @@ void RegistryModel::onFailed(const QString &tag, const QString &error)
         if (parts.size() > 1 && parts.at(1).toInt() != m_gen)
             return;
         m_loading = false;
-        m_error = QStringLiteral("注册表加载失败: %1").arg(error);
+        m_error = QStringLiteral("registry failed to load: %1").arg(error);
         emit loadingChanged();
         emit errorChanged();
         if (m_reloadQueued) {

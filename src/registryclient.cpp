@@ -113,7 +113,7 @@ bool scanTarEntries(const QString &tarPath, QString &err)
 {
     QByteArray listing;
     if (!runProcess(QStringLiteral("tar"), {QStringLiteral("-tzf"), tarPath}, &listing, 60000)) {
-        err = QStringLiteral("无法读取压缩包");
+        err = QStringLiteral("cannot read the archive");
         return false;
     }
     const QList<QByteArray> lines = listing.split('\n');
@@ -129,14 +129,14 @@ bool scanTarEntries(const QString &tarPath, QString &err)
                 unsafe = true;
         }
         if (unsafe) {
-            err = QStringLiteral("压缩包含有不安全路径: %1").arg(name);
+            err = QStringLiteral("archive contains an unsafe path: %1").arg(name);
             return false;
         }
     }
 
     QByteArray verbose;
     if (!runProcess(QStringLiteral("tar"), {QStringLiteral("-tvzf"), tarPath}, &verbose, 60000)) {
-        err = QStringLiteral("无法读取压缩包目录");
+        err = QStringLiteral("cannot list the archive");
         return false;
     }
     const QList<QByteArray> vlines = verbose.split('\n');
@@ -145,7 +145,7 @@ bool scanTarEntries(const QString &tarPath, QString &err)
             continue;
         const char type = raw.at(0);
         if (type != '-' && type != 'd') {
-            err = QStringLiteral("压缩包含有非常规文件（链接/设备），已拒绝");
+            err = QStringLiteral("archive contains non-regular files (links/devices); refusing");
             return false;
         }
     }
@@ -274,7 +274,7 @@ QByteArray RegistryClient::fetch(const QUrl &url, QString *err, int retries, int
 
         if (timedOut && !reply->isFinished()) {
             reply->abort();
-            lastError = QStringLiteral("请求超时");
+            lastError = QStringLiteral("request timed out");
             reply->deleteLater();
         } else {
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -287,7 +287,7 @@ QByteArray RegistryClient::fetch(const QUrl &url, QString *err, int retries, int
                 return body;
             }
             lastError = status != 0 ? QStringLiteral("HTTP %1").arg(status)
-                                    : (reply->errorString().isEmpty() ? QStringLiteral("网络错误") : reply->errorString());
+                                    : (reply->errorString().isEmpty() ? QStringLiteral("network error") : reply->errorString());
             if (status != 0 && status < 500 && status != 429) {
                 // A definitive client error: no point retrying.
                 break;
@@ -313,7 +313,7 @@ bool RegistryClient::ensureTrustedKey(QByteArray &key, QString &err)
     if (!envKey.isEmpty()) {
         const QByteArray raw = Verifier::fromBase64(QString::fromLatin1(envKey));
         if (raw.size() != 32) {
-            err = QStringLiteral("OMARCHY_PLUGIN_SIGNING_KEY 不是 32 字节 Ed25519 公钥");
+            err = QStringLiteral("OMARCHY_PLUGIN_SIGNING_KEY is not a 32-byte Ed25519 public key");
             return false;
         }
         m_key = raw;
@@ -336,7 +336,7 @@ bool RegistryClient::ensureTrustedKey(QByteArray &key, QString &err)
     const QByteArray text = fetch(QUrl(baseUrl() + QStringLiteral("/signing-key.pub")), &ferr);
     const QByteArray raw = Verifier::fromBase64(QString::fromLatin1(text));
     if (raw.size() != 32) {
-        err = QStringLiteral("无法获取注册表签名公钥: %1").arg(ferr.isEmpty() ? QStringLiteral("格式不正确") : ferr);
+        err = QStringLiteral("cannot fetch the registry signing key: %1").arg(ferr.isEmpty() ? QStringLiteral("malformed") : ferr);
         return false;
     }
     QDir().mkpath(stateDir());
@@ -347,7 +347,7 @@ bool RegistryClient::ensureTrustedKey(QByteArray &key, QString &err)
     }
     m_key = raw;
     key = m_key;
-    log(QStringLiteral("首次信任注册表签名公钥 %1").arg(Verifier::fingerprint(raw)));
+    log(QStringLiteral("trusting the registry signing key %1 (first use)").arg(Verifier::fingerprint(raw)));
     return true;
 }
 
@@ -357,12 +357,12 @@ bool RegistryClient::fetchSigned(const QUrl &url, QByteArray &out, QString &err)
     if (!ensureTrustedKey(key, err))
         return false;
 
-    QString lastError = QStringLiteral("签名校验失败");
+    QString lastError = QStringLiteral("signature verification failed");
     for (int attempt = 0; attempt < 2; ++attempt) {
         QString ferr;
         const QByteArray raw = fetch(url, &ferr);
         if (raw.isEmpty()) {
-            err = ferr.isEmpty() ? QStringLiteral("空响应") : ferr;
+            err = ferr.isEmpty() ? QStringLiteral("empty response") : ferr;
             return false;
         }
 
@@ -388,12 +388,12 @@ bool RegistryClient::fetchSigned(const QUrl &url, QByteArray &out, QString &err)
         QString serr;
         const QByteArray sigText = fetch(sigUrl(url, generation), &serr);
         if (sigText.isEmpty()) {
-            lastError = QStringLiteral("无法获取签名: %1").arg(serr);
+            lastError = QStringLiteral("cannot fetch the signature: %1").arg(serr);
             continue;
         }
         const QByteArray sig = Verifier::fromBase64(QString::fromLatin1(sigText));
         if (!Verifier::ed25519(raw, sig, key)) {
-            lastError = QStringLiteral("签名校验失败（%1）").arg(url.fileName());
+            lastError = QStringLiteral("signature verification failed (%1)").arg(url.fileName());
             continue;
         }
 
@@ -403,13 +403,13 @@ bool RegistryClient::fetchSigned(const QUrl &url, QByteArray &out, QString &err)
         if (expiresAt.timeSpec() != Qt::UTC)
             expiresAt = expiresAt.toUTC();
         if (!expiresAt.isValid()) {
-            err = QStringLiteral("%1 缺少有效的 expires_at，已拒绝").arg(url.fileName());
+            err = QStringLiteral("%1 has no valid expires_at; refusing").arg(url.fileName());
             return false;
         }
         {
             const QDateTime now = QDateTime::currentDateTimeUtc();
             if (now > expiresAt) {
-                err = QStringLiteral("%1 已过期（expires_at %2），已拒绝")
+                err = QStringLiteral("%1 has expired (expires_at %2); refusing")
                           .arg(url.fileName(), expiresAt.toString(Qt::ISODate));
                 return false;
             }
@@ -421,7 +421,7 @@ bool RegistryClient::fetchSigned(const QUrl &url, QByteArray &out, QString &err)
         const QString keyName = url.toString(QUrl::RemoveQuery);
         const qint64 previous = state.value(keyName).toObject().value(QStringLiteral("generation")).toVariant().toLongLong();
         if (generation > 0 && previous > 0 && generation < previous) {
-            err = QStringLiteral("%1 的 generation 回退（%2 < %3），已拒绝")
+            err = QStringLiteral("%1 rolled back its generation (%2 < %3); refusing")
                       .arg(url.fileName()).arg(generation).arg(previous);
             return false;
         }
@@ -455,7 +455,7 @@ bool RegistryClient::loadConfig(Config &cfg, QString &err)
     cfg.generation = o.value(QStringLiteral("generation")).toVariant().toLongLong();
     cfg.expiresAt = QDateTime::fromString(o.value(QStringLiteral("expires_at")).toString(), Qt::ISODate);
     if (cfg.dlTemplate.isEmpty() || cfg.indexTemplate.isEmpty()) {
-        err = QStringLiteral("注册表 config.json 缺少 dl/index 模板");
+        err = QStringLiteral("registry config.json is missing the dl/index templates");
         return false;
     }
     return true;
@@ -491,7 +491,7 @@ bool RegistryClient::indexVersions(const Config &cfg, const QString &publisher, 
             versions.push_back(v);
     }
     if (versions.isEmpty()) {
-        err = QStringLiteral("索引中没有可用版本");
+        err = QStringLiteral("no installable version in the index");
         return false;
     }
     return true;
@@ -500,20 +500,20 @@ bool RegistryClient::indexVersions(const Config &cfg, const QString &publisher, 
 bool RegistryClient::revocationsAllow(const Config &cfg, const QString &slug, const QString &vers, QString &err)
 {
     if (cfg.revocationsUrl.isEmpty()) {
-        err = QStringLiteral("注册表未提供 revocations 地址，已拒绝安装（fail closed）");
+        err = QStringLiteral("the registry has no revocations URL; refusing to install (fail closed)");
         return false;
     }
     QByteArray raw;
     if (!fetchSigned(QUrl(cfg.revocationsUrl), raw, err)) {
         // A kill list we cannot fetch or verify blocks installs by design.
-        err = QStringLiteral("吊销列表校验失败，已拒绝安装: %1").arg(err);
+        err = QStringLiteral("revocation list failed verification; refusing to install: %1").arg(err);
         return false;
     }
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
     if (!doc.isObject() || !doc.object().value(QStringLiteral("revocations")).isArray()) {
         // 签名正确但内容不是预期的吊销列表：同样 fail closed
-        err = QStringLiteral("吊销列表格式不正确，已拒绝安装");
+        err = QStringLiteral("revocation list is malformed; refusing to install");
         return false;
     }
     const QJsonObject o = doc.object();
@@ -529,7 +529,7 @@ bool RegistryClient::revocationsAllow(const Config &cfg, const QString &slug, co
         if (!matchesPlugin)
             continue;
         if (version.isEmpty() || version == vers) {
-            err = QStringLiteral("该插件已被吊销: %1").arg(r.value(QStringLiteral("reason")).toString());
+            err = QStringLiteral("this plugin has been revoked: %1").arg(r.value(QStringLiteral("reason")).toString());
             return false;
         }
     }
@@ -569,7 +569,7 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
                              QString &installedId, QString &err)
 {
     if (!omarchyAvailable()) {
-        err = QStringLiteral("未找到 omarchy 命令：只能在 Omarchy (Arch Linux) 上安装");
+        err = QStringLiteral("omarchy command not found: installing is only possible on Omarchy (Arch Linux)");
         return false;
     }
     // publisher/name 会拼进 URL 和落盘路径，只接受注册表用的 slug 字符
@@ -583,7 +583,7 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
         return true;
     };
     if (!slugOk(publisher) || !slugOk(name)) {
-        err = QStringLiteral("非法的插件名: %1/%2").arg(publisher, name);
+        err = QStringLiteral("invalid plugin name: %1/%2").arg(publisher, name);
         return false;
     }
 
@@ -606,7 +606,7 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
                 chosen = v;
         }
         if (chosen.vers.isEmpty()) {
-            err = QStringLiteral("没有可安装的版本（全部已撤回）");
+            err = QStringLiteral("no installable version (all are yanked)");
             return false;
         }
     } else {
@@ -617,12 +617,12 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
             }
         }
         if (chosen.vers.isEmpty()) {
-            err = QStringLiteral("索引中没有版本 %1").arg(version);
+            err = QStringLiteral("version %1 is not in the index").arg(version);
             return false;
         }
     }
     if (chosen.yanked) {
-        err = QStringLiteral("版本 %1 已被撤回").arg(chosen.vers);
+        err = QStringLiteral("version %1 is yanked").arg(chosen.vers);
         return false;
     }
 
@@ -634,35 +634,35 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
     dl.replace(QStringLiteral("{publisher}"), publisher);
     dl.replace(QStringLiteral("{name}"), name);
     dl.replace(QStringLiteral("{version}"), chosen.vers);
-    log(QStringLiteral("下载 %1").arg(dl));
+    log(QStringLiteral("downloading %1").arg(dl));
 
     QString ferr;
     const QByteArray tarball = fetch(QUrl(dl), &ferr, 3, 60000);
     if (tarball.isEmpty()) {
-        err = QStringLiteral("下载失败: %1").arg(ferr);
+        err = QStringLiteral("download failed: %1").arg(ferr);
         return false;
     }
     if (chosen.size > 0 && tarball.size() != chosen.size) {
-        err = QStringLiteral("大小不符（期望 %1，实际 %2）").arg(chosen.size).arg(tarball.size());
+        err = QStringLiteral("size mismatch (expected %1, got %2)").arg(chosen.size).arg(tarball.size());
         return false;
     }
     const QString sha = Verifier::sha256Hex(tarball);
     if (chosen.sha256.isEmpty() || sha.compare(chosen.sha256, Qt::CaseInsensitive) != 0) {
-        err = QStringLiteral("sha256 校验失败");
+        err = QStringLiteral("sha256 mismatch");
         return false;
     }
-    log(QStringLiteral("sha256 %1 通过").arg(sha.left(12)));
+    log(QStringLiteral("sha256 %1 verified").arg(sha.left(12)));
 
     QTemporaryDir tmp;
     if (!tmp.isValid()) {
-        err = QStringLiteral("无法创建临时目录");
+        err = QStringLiteral("cannot create a temporary directory");
         return false;
     }
     const QString tarPath = tmp.path() + QStringLiteral("/plugin.tar.gz");
     {
         QFile f(tarPath);
         if (!f.open(QIODevice::WriteOnly) || f.write(tarball) != tarball.size()) {
-            err = QStringLiteral("无法写入临时文件");
+            err = QStringLiteral("cannot write the temporary file");
             return false;
         }
     }
@@ -675,11 +675,11 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
     const QString extractDir = tmp.path() + QStringLiteral("/x");
     QDir().mkpath(extractDir);
     if (!runProcess(QStringLiteral("tar"), {QStringLiteral("-xzf"), tarPath, QStringLiteral("-C"), extractDir}, nullptr, 60000)) {
-        err = QStringLiteral("解压失败");
+        err = QStringLiteral("extract failed");
         return false;
     }
     if (treeHasSymlink(extractDir)) {
-        err = QStringLiteral("压缩包解出符号链接，已拒绝");
+        err = QStringLiteral("archive extracted a symlink; refusing");
         return false;
     }
 
@@ -696,7 +696,7 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
 
     QFile mf(pluginRoot + QStringLiteral("/manifest.json"));
     if (!mf.open(QIODevice::ReadOnly)) {
-        err = QStringLiteral("插件缺少 manifest.json");
+        err = QStringLiteral("plugin has no manifest.json");
         return false;
     }
     const QJsonObject manifest = QJsonDocument::fromJson(mf.readAll()).object();
@@ -704,30 +704,30 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
     const QString id = manifest.value(QStringLiteral("id")).toString();
     const QString expectedId = publisher + QLatin1Char('.') + name;
     if (id.isEmpty()) {
-        err = QStringLiteral("manifest 缺少 id");
+        err = QStringLiteral("manifest has no id");
         return false;
     }
     if (id != expectedId) {
-        err = QStringLiteral("manifest id 不符（%1 != %2）").arg(id, expectedId);
+        err = QStringLiteral("manifest id mismatch (%1 != %2)").arg(id, expectedId);
         return false;
     }
 
     QByteArray vout;
     if (!runProcess(QStringLiteral("omarchy"), {QStringLiteral("plugin"), QStringLiteral("validate"), pluginRoot}, &vout, 20000)) {
-        err = QStringLiteral("插件校验失败: %1").arg(textOf(vout));
+        err = QStringLiteral("plugin validation failed: %1").arg(textOf(vout));
         return false;
     }
-    log(QStringLiteral("omarchy plugin validate 通过"));
+    log(QStringLiteral("omarchy plugin validate passed"));
 
     const QString target = pluginsDir() + QLatin1Char('/') + id;
     if (QFileInfo::exists(target)) {
-        err = QStringLiteral("已安装 %1（如需升级请用更新）").arg(id);
+        err = QStringLiteral("%1 is already installed (use update to upgrade)").arg(id);
         return false;
     }
     QDir().mkpath(pluginsDir());
     if (!copyTree(pluginRoot, target)) {
         QDir(target).removeRecursively();   // 不留半成品目录
-        err = QStringLiteral("复制到 %1 失败").arg(target);
+        err = QStringLiteral("copying to %1 failed").arg(target);
         return false;
     }
 
@@ -740,9 +740,9 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
                 if (v.toObject().value(QStringLiteral("id")).toString() == id) {
                     QByteArray eout;
                     if (runProcess(QStringLiteral("omarchy"), {QStringLiteral("plugin"), QStringLiteral("enable"), id}, &eout, 15000)) {
-                        log(QStringLiteral("已启用 %1").arg(id));
+                        log(QStringLiteral("enabled %1").arg(id));
                     } else {
-                        log(QStringLiteral("警告：启用失败: %1").arg(textOf(eout)));
+                        log(QStringLiteral("warning: enabling failed: %1").arg(textOf(eout)));
                     }
                     runProcess(QStringLiteral("omarchy-shell"), {QStringLiteral("shell"), QStringLiteral("reloadPlugins")}, nullptr, 8000);
                     installedId = id;
@@ -754,6 +754,6 @@ bool RegistryClient::install(const QString &publisher, const QString &name, cons
     }
 
     installedId = id;
-    log(QStringLiteral("已安装，但 shell 尚未发现该插件；可稍后手动启用: omarchy plugin enable %1").arg(id));
+    log(QStringLiteral("installed, but the shell has not discovered the plugin yet; enable it later with: omarchy plugin enable %1").arg(id));
     return true;
 }

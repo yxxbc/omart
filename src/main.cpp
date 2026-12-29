@@ -354,7 +354,8 @@ int main(int argc, char *argv[])
     if (parser.isSet(benchOpt)) {
         auto *bench = new QTimer(&app);
         bench->setInterval(20);
-        QObject::connect(bench, &QTimer::timeout, &app, [&]() {
+        // 注意：bench 是块内局部变量，必须按值捕获——[&] 会拿到离开作用域后的悬垂引用（--bench --shot 同时开就会崩）。
+        QObject::connect(bench, &QTimer::timeout, &app, [&catalog, &startup, bench]() {
             if (catalog.total() == 0)
                 return;
             bench->stop();

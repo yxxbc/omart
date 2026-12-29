@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=omart
+Comment=Plugin store for Omarchy
+Exec=omart
+Icon=omart
+Terminal=false
+Categories=System;Settings;
+Keywords=omarchy;plugin;store;
+StartupWMClass=omart
